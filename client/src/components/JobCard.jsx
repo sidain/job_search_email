@@ -7,6 +7,7 @@ const JobCard = React.memo(({
     onDelete, 
     onApply, 
     getMsgIdColor, 
+    onToggleBookmark,
     getDateGradationColor, 
     getPlatformColor 
 }) => {
@@ -30,13 +31,29 @@ const JobCard = React.memo(({
                 </div>
 
                 <div className="flex flex-col items-end gap-2 shrink-0">
-                    <button 
-                        onClick={(e) => { e.stopPropagation(); onDelete(job._id); }}
-                        className="rounded text-xs bg-transparent cursor-pointer border-none text-gray-400 hover:text-red-600"
-                    >
-                        ❌
-                    </button>
+                    <div className="flex items-center gap-2">
+                        {/* ⭐️ Bookmark / Save Button */}
+                            <button 
+                                onClick={(e) => { e.stopPropagation(); onToggleBookmark(job._id, job.isSaved); }}
+                                className={`text-[22px] bg-transparent cursor-pointer border-none transition-colors ${
+                                    job.isSaved ? 'text-amber-500 hover:text-amber-600' : 'text-gray-300 hover:text-gray-400'
+                                }`}
+                                title={job.isSaved ? "Unsave job" : "Save job"}
+                            >
+                                {job.isSaved ? '★' : '☆'}
+                            </button>
 
+
+                                
+                            <button 
+                                onClick={(e) => { e.stopPropagation(); onDelete(job._id); }}
+                                className="rounded text-xs bg-transparent cursor-pointer border-none text-gray-400 hover:text-red-600"
+                            >
+                                ❌
+                            </button>
+                    </div>
+
+                    
                     {job.status === 'Applied' ? (
                         <span className="text-[10px] font-semibold text-emerald-600 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
                             Applied ✓
@@ -70,6 +87,12 @@ const JobCard = React.memo(({
                 >
                     {job.last_updated ? `Last Updated: ${new Date(job.last_updated).toLocaleDateString()}` : 'Last Updated: N/A'}
                 </div>
+
+                {job.appliedBefore && (
+                    <span className="text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200 px-1.5 py-0.5 rounded" title="You have applied to this company before">
+                        AB⚠️
+                    </span>
+                )}
             </div>
 
             {/* Details Section */}
@@ -119,7 +142,11 @@ const JobCard = React.memo(({
 
                     {job.url && (
                         <a 
-                            href={job.url} 
+                            href={
+                            (job.platform?.toLowerCase() || '').includes('ziprecruiter')
+                                ? job.url.split('?')[0] // Strips query parameters/tracking tokens off ZipRecruiter URLs
+                                : job.url
+                            } 
                             target="_blank" 
                             rel="noopener noreferrer" 
                             style={{ backgroundColor: '#0066cc', color: '#fff' }}

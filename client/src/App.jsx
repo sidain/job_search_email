@@ -12,7 +12,7 @@ import JobCard from './components/JobCard';
 
 
 function Row({ index, style, rows, selectedJob, setSelectedJob, handleDeleteJob,
-               handlePatchJob, toggleCompanyCollapse, getMsgIdColor,
+               handlePatchJob, handleToggleBookmark,toggleCompanyCollapse, getMsgIdColor,
                getDateGradationColor, getPlatformColor }) {
     const row = rows[index];
 
@@ -20,14 +20,15 @@ function Row({ index, style, rows, selectedJob, setSelectedJob, handleDeleteJob,
         return (
             <div style={style} className="px-4 pt-4 pb-1">
                 <div
-                    onClick={() => toggleCompanyCollapse(row.companyName)}
-                    className="bg-gray-200 px-3 py-1.5 rounded text-xs font-bold text-gray-700 flex justify-between items-center cursor-pointer hover:bg-gray-300 transition-colors duration-200"
+                    onClick={() => toggleCompanyCollapse(row.groupKey)}
+                    className="bg-gray-200 px-3 py-1.5 rounded text-[11px] font-bold text-gray-700 flex justify-between items-center cursor-pointer hover:bg-gray-300 transition-colors duration-200"
+                    title={ row.groupKey }
                 >
-                    <span>
+                    <span className="truncate pr-2">
                         <span>{row.isCollapsed ? '▶' : '▼'}</span>
-                        {' '}🏢 {row.companyName}
+                        {' '}🏢 {row.groupKey}
                     </span>
-                    <span className="bg-white text-gray-600 rounded-full px-2 py-0.5 text-[10px] shadow-sm">
+                    <span className="bg-white text-gray-600 rounded-full px-2 py-0.5 text-[10px] shadow-sm shrink-0">
                         {row.count} {row.count === 1 ? 'job' : 'jobs'}
                     </span>
                 </div>
@@ -42,6 +43,7 @@ function Row({ index, style, rows, selectedJob, setSelectedJob, handleDeleteJob,
                 isSelected={selectedJob && selectedJob._id === row.job._id}
                 onSelect={setSelectedJob}
                 onDelete={handleDeleteJob}
+                onToggleBookmark={handleToggleBookmark}
                 onApply={(id) => handlePatchJob(id, { status: 'Applied' })}
                 getMsgIdColor={getMsgIdColor}
                 getDateGradationColor={getDateGradationColor}
@@ -73,19 +75,88 @@ function App() {
     const [isScanning, setIsScanning] = useState(false);
     const [scanMessage, setScanMessage] = useState('');
 
+
+    const [collapsedCompanies, setCollapsedCompanies] = useState({});
+
     const [groupByCompany, setGroupByCompany] = useState(() => {
         const saved = localStorage.getItem('groupByCompany');
         return saved !== null ? JSON.parse(saved) : false;
     });
 
-    const [collapsedCompanies, setCollapsedCompanies] = useState({});
-    
     const toggleCompanyCollapse = (companyName) => {
         setCollapsedCompanies((prev) => ({
             ...prev,
             [companyName]: !prev[companyName],
         }));
     }
+
+    const collapseAll = () => {
+        if( !groupedJobs ) return;
+
+        const allCollapsed = {};
+
+        Object.keys( groupedJobs ).forEach( (key) => {
+            allCollapsed[key] = true;
+        });
+
+        setCollapsedCompanies( allCollapsed );
+    }
+
+    const expandAll = () => {
+        setCollapsedCompanies({});
+    };
+
+    // const [collapsedGroupByCompanyAndTitle, setCollapsedGroupByCompanyAndTitle] = useState({});
+
+    const [groupByCompanyAndTitle, setGroupByCompanyAndTitle] = useState(() => {
+        const saved = localStorage.getItem('groupByCompanyAndTitle');
+        return saved !== null ? JSON.parse(saved) : false;
+    });
+
+    const toggleCompanyAndTitleCollapse = (groupKey) => {
+        setCollapsedCompanies((prev) => ({
+            ...prev,
+            [groupKey]: !prev[groupKey],
+        }));
+    };
+
+    const handleGroupByCompanyChange = (checked) => {
+        setGroupByCompany(checked);
+        if (checked) setGroupByCompanyAndTitle(false);
+    };
+
+    const handleGroupByCompanyAndTitleChange = (checked) => {
+        setGroupByCompanyAndTitle(checked);
+        if (checked) setGroupByCompany(false);
+    };
+
+
+    const handleToggleBookmark = async (jobId, currentSavedStatus) => {
+        if (!jobId) return;
+
+        try {
+            // Send PATCH request to update only the isSaved field
+            const response = await axios.patch(`http://localhost:5000/api/jobs/${jobId}`, {
+            isSaved: !currentSavedStatus
+            });
+            
+            const updatedJobFromServer = response.data.job;
+
+            // Update the local jobs state instantly
+            setJobs((prevJobs) =>
+                prevJobs.map((job) => (job._id === jobId ? updatedJobFromServer : job))
+            );
+
+            // If the currently selected job is being bookmarked, update selectedJob too
+            if (selectedJob && selectedJob._id === jobId) {
+                setSelectedJob(updatedJobFromServer);
+            }
+        } catch (error) {
+            console.error('Error toggling bookmark status:', error);
+        }
+    };
+
+
 
     // Switchable mode: 'any' (matches at least one) or 'all' (must match every keyword)
     const [keywordMatchMode, setKeywordMatchMode] = useState(localStorage.getItem('keywordMatchMode') || 'any');
@@ -257,6 +328,12 @@ function App() {
 
         setCompanyFilter(uniqueCompanies);
         localStorage.removeItem('companyFilter');
+
+        setGroupByCompany(false);
+        localStorage.removeItem('groupByCompany');
+
+        setGroupByCompanyAndTitle(false);
+        localStorage.removeItem('groupByCompanyAndTitle');
     };
 
 
@@ -336,30 +413,36 @@ function App() {
             });
     }, [jobs, searchTerm, locationFilter, usEligibleFilter, platformFilter, statusFilter, removeKeywords, generalKeywords, keywordMatchMode, sortBy]);
 
-    // Group jobs by company if the toggle is active
-    const groupedJobs = groupByCompany 
-    ? Object.groupBy(filteredAndSortedJobs, job => job.company || 'Unknown Company')
-    : null;
-
-
-    const rows = useMemo(() => {
-        // flat view: every job is a row
-        if (!groupByCompany) {
-            return filteredAndSortedJobs.map(job => ({ type: 'job', job }));
+    // Group jobs based on active grouping mode (computed directly, no useMemo needed)
+    let groupedJobs = null;
+    if (groupByCompany) {
+            groupedJobs = Object.groupBy(filteredAndSortedJobs, job => job.company || 'Unknown Company');
+        } else if (groupByCompanyAndTitle) {
+            groupedJobs = Object.groupBy(filteredAndSortedJobs, job => {
+                const comp = job.company || 'Unknown Company';
+                const title = job.title || 'Untitled Role';
+                return `${comp} — ${title}`;
+            });
         }
 
-        // grouped view: header row, then that company's jobs (unless collapsed)
-        const out = [];
-        for (const [companyName, companyJobs] of Object.entries(groupedJobs)) {
-            const isCollapsed = collapsedCompanies[companyName] || false;
-            out.push({ type: 'header', companyName, count: companyJobs.length, isCollapsed });
-            if (!isCollapsed) {
-                companyJobs.forEach(job => out.push({ type: 'job', job }));
+        // You can also remove useMemo here entirely, but if you keep it, 
+        // it will now correctly reference the `groupedJobs` variable above.
+        const rows = useMemo(() => {
+            if (!groupByCompany && !groupByCompanyAndTitle || !groupedJobs) {
+                return filteredAndSortedJobs.map(job => ({ type: 'job', job }));
             }
-        }
 
-        return out;
-    }, [groupByCompany, groupedJobs, filteredAndSortedJobs, collapsedCompanies]);
+            const out = [];
+            for (const [groupKey, groupJobs] of Object.entries(groupedJobs)) {
+                const isCollapsed = collapsedCompanies[groupKey] || false;
+                out.push({ type: 'header', groupKey, count: groupJobs.length, isCollapsed });
+                if (!isCollapsed) {
+                    groupJobs.forEach(job => out.push({ type: 'job', job }));
+                }
+            }
+
+            return out;
+        }, [groupByCompany, groupByCompanyAndTitle, groupedJobs, filteredAndSortedJobs, collapsedCompanies]);
 
 
 
@@ -436,10 +519,60 @@ function App() {
         }
     };
 
+    const handleRunEmailAppliedScan = async () => {
+        setIsScanning(true);
+        setScanMessage('Scanning emails...1');
+
+        try{
+            const response = await axios.post('http://localhost:5000/api/jobs/emailAppliedScan', {
+                dryRun: false,
+                noEnrich: false,
+            });
+
+            setScanMessage(response.data.message || 'Scanning emails in background');
+
+            const pollInterval = setInterval( async () => {
+                try{
+                    const statusRes = await axios.get('http://localhost:5000/api/jobs/emailScan/status');
+
+                    setScanMessage(  `Last log line: ${statusRes.data.lastLogLine || 'N/A'}` );    
+
+
+                    if( !statusRes.data.isScanning ){
+                        clearInterval( pollInterval );
+
+                        fetchJobs();
+                        setIsScanning(false);
+
+                        const durationMsg = statusRes.data.duration 
+                            ? `Email scan complete (${statusRes.data.duration}s) \n Last log line: ${statusRes.data.lastLogLine || 'N/A'}` 
+                            : 'Email scan complete!';
+
+                        setScanMessage(durationMsg);
+
+                        // Auto-hide success message after 6 seconds
+                        setTimeout(() => {
+                            setScanMessage('');
+                        }, 6000);
+                    }
+
+                } catch( pollErr ){
+                    console.error("Error checking scan status", pollErr);
+                }
+            }, 5000);
+
+
+        } catch(error){
+            console.error('Error scanning emails:', error);
+            setScanMessage('Error scanning emails');
+            setIsScanning(false);
+        }
+    };
+
 
     const handleRunEmailScan = async () => {
         setIsScanning(true);
-        setScanMessage('Scanning emails...');
+        setScanMessage('Scanning emails...1');
 
         try{
             const response = await axios.post('http://localhost:5000/api/jobs/emailScan', {
@@ -514,44 +647,46 @@ function App() {
     // };
 
 
-    const handleDeleteJob = async (jobId) => {
-        if (!jobId) return;
+const handleDeleteJob = async (jobId) => {
+    if (!jobId) return;
 
-        // Find the job object before removing it locally so we can restore it if "Undo" is clicked
-        const jobToDelete = jobs.find((j) => j._id === jobId);
+    const jobToDelete = jobs.find((j) => j._id === jobId);
+    if (!jobToDelete) return;
 
-        // Clear any existing active undo timer
-        if (undoTimer) {
-            clearTimeout(undoTimer);
-        }
+    if (undoTimer) {
+        clearTimeout(undoTimer);
+    }
 
-        try {
-            // Perform soft delete request
-            await axios.delete(`http://localhost:5000/api/jobs/${jobId}`);
+    try {
+        // 1. Send company and title in the query params
+        const encodedCompany = encodeURIComponent(jobToDelete.company);
+        const encodedTitle = encodeURIComponent(jobToDelete.title);
 
-            // Update local state to remove it visually
-            setJobs((prevJobs) => {
-                const updatedJobs = prevJobs.filter((job) => job._id !== jobId);
-                if (selectedJob && selectedJob._id === jobId) {
-                    setSelectedJob(updatedJobs.length > 0 ? updatedJobs[0] : null);
-                }
-                return updatedJobs;
-            });
+        await axios.delete(`http://localhost:5000/api/jobs/${jobId}?company=${encodedCompany}&title=${encodedTitle}`);
 
-            // Hold onto the deleted job for the undo window
-            setDeletedJobData(jobToDelete);
+        // 2. Update local state to remove ALL matching jobs visually (not just the single jobId)
+        setJobs((prevJobs) => {
+            const updatedJobs = prevJobs.filter(
+                (job) => !(job.company === jobToDelete.company && job.title === jobToDelete.title)
+            );
+            if (selectedJob && selectedJob.company === jobToDelete.company && selectedJob.title === jobToDelete.title) {
+                setSelectedJob(updatedJobs.length > 0 ? updatedJobs[0] : null);
+            }
+            return updatedJobs;
+        });
 
-            // Set a 60-second timeout to clear the undo option
-            const timer = setTimeout(() => {
-                setDeletedJobData(null);
-                setUndoTimer(null);
-            }, 60000);
+        setDeletedJobData(jobToDelete);
 
-            setUndoTimer(timer);
-        } catch (error) {
-            console.error("Error deleting job listing:", error);
-        }
-    };
+        const timer = setTimeout(() => {
+            setDeletedJobData(null);
+            setUndoTimer(null);
+        }, 60000);
+
+        setUndoTimer(timer);
+    } catch (error) {
+        console.error("Error deleting job listings:", error);
+    }
+};
 
     const handlePatchJob = async (jobId, updatedFields) => {
     if (!jobId) return;
@@ -630,6 +765,10 @@ function App() {
         localStorage.setItem('groupByCompany', JSON.stringify(groupByCompany));
     }, [groupByCompany]);
 
+    useEffect(() => {
+        localStorage.setItem('groupByCompanyAndTitle', JSON.stringify(groupByCompanyAndTitle));
+    }, [groupByCompanyAndTitle]);
+
 
     useEffect(() => {
         localStorage.setItem('generalKeywords', JSON.stringify(generalKeywords));
@@ -706,7 +845,7 @@ function App() {
 
       {/* 👈 Left Sidebar (1/3 Width) */}
        {/* <div className="w-[450px] shrink-0 flex-1 border-r border-gray-200 bg-gray-50 overflow-y-auto max-h-screen relative"> */}
-       <div className="w-[350px] shrink-0 border-r border-gray-200 bg-gray-50 overflow-y-auto max-h-screen relative flex flex-col">
+       <div className="w-[350px] shrink-0 border-r border-gray-200 bg-gray-400 overflow-y-auto max-h-screen relative flex flex-col">
 
        {/* 📌 Sticky Header Container */}
         <div className="flex flex-col gap-2 top-0 p-4 sticky bg-white z-10 shadow-md border-b border-gray-200">
@@ -724,7 +863,7 @@ function App() {
 
                 
                 <button 
-                    onClick = { (e)=> { e.stopPropagation(); handleRunEmailScan(); }}
+                    onClick = { (e)=> { e.stopPropagation(); handleRunEmailAppliedScan(); }}
                     className="border rounded cursor-pointer border-gray-300 text-[10px] px-1 py-[0.25px] p-1 bg-gray-400 text-black ml-2 mr-2 hover:bg-gray-700">
 
                     Scan Applied
@@ -749,18 +888,44 @@ function App() {
             </h2>
 
             <div>
-                {/* 🎛️ Grouping Toggle Option */}
-                <div className="flex items-center gap-2 mt-2">
-                <label className="text-xs text-gray-700 flex items-center gap-1.5 cursor-pointer">
-                    <input 
-                    type="checkbox" 
-                    checked={groupByCompany} 
-                    onChange={(e) => setGroupByCompany(e.target.checked)}
-                    className="rounded border-gray-300 text-cyan-600 focus:ring-cyan-500"
-                    />
-                    <span>Group by Company</span>
-                </label>
+                {/* 🎛️ Grouping Toggle Options */}
+                <div className="flex flex-col gap-1.5 mt-2">
+                    <label className="text-xs text-gray-700 flex items-center gap-1.5 cursor-pointer">
+                        <input 
+                            type="checkbox" 
+                            checked={groupByCompany} 
+                            onChange={(e) => handleGroupByCompanyChange(e.target.checked)}
+                            className="rounded border-gray-300 text-cyan-600 focus:ring-cyan-500"
+                        />
+                        <span>Group by Company</span>
+                    </label>
+                    <label className="text-xs text-gray-700 flex items-center gap-1.5 cursor-pointer">
+                        <input 
+                            type="checkbox" 
+                            checked={groupByCompanyAndTitle} 
+                            onChange={(e) => handleGroupByCompanyAndTitleChange(e.target.checked)}
+                            className="rounded border-gray-300 text-cyan-600 focus:ring-cyan-500"
+                        />
+                        <span>Group by Company & Job Title</span>
+                    </label>
                 </div>
+
+                <div className="justify-start flex gap-2 mt-2">
+                    <button 
+                        onClick={expandAll}
+                        className="text-[10px] text-red-600 hover:underline cursor-pointer bg-transparent border-none"
+                    >
+                        Expand All
+                    </button>
+
+                    <button 
+                        onClick={collapseAll}
+                        className="text-[10px] text-red-600 hover:underline cursor-pointer bg-transparent border-none"
+                    >
+                        Collapse All
+                    </button>
+                </div>
+
             </div>
 
         {/* 🔍 Search Input */}
@@ -1164,16 +1329,26 @@ function App() {
 
 
     {/* // mid bar, listings content */}
-    <div className="w-[350px] shrink-0 border-r border-gray-200 bg-gray-50 overflow-y-auto max-h-screen relative flex flex-col">
+    <div className="w-[350px] shrink-0 border-r border-gray-200 bg-gray-400 overflow-y-auto max-h-screen relative flex flex-col">
 
     {/* // listings container */}
-    <div className="w-[350px] shrink-0 border-r border-gray-200 bg-gray-50 h-screen flex flex-col">
+    <div className="w-[350px] shrink-0 border-r border-gray-200 bg-gray-400 h-screen flex flex-col">
         <List
             rowComponent={Row}
             rowCount={rows.length}
             rowHeight={rowHeight}
-            rowProps={{ rows, selectedJob, setSelectedJob, handleDeleteJob, handlePatchJob,
-                        toggleCompanyCollapse, getMsgIdColor, getDateGradationColor, getPlatformColor }}
+            rowProps={{ 
+                rows, 
+                selectedJob, 
+                setSelectedJob, 
+                handleDeleteJob, 
+                handlePatchJob,
+                handleToggleBookmark,
+                toggleCompanyCollapse, 
+                getMsgIdColor, 
+                getDateGradationColor, 
+                getPlatformColor 
+            }}
             style={{ height: '100%' }}
         />
     </div>

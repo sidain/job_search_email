@@ -14,6 +14,7 @@ const jobSchema = new mongoose.Schema({
     is_staffing_agency: Boolean,
     us_eligible: Boolean,
     last_updated: Date,
+    isSaved: { type: Boolean, default: false },
     deleted: { type: Boolean, default: false },
 });
 

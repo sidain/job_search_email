@@ -39,10 +39,34 @@ router.get('/', async (req, res) => {
                 $lte: currentDate
             },
         }).sort({ last_updated: -1 });
-        
-        res.json(jobs);
-        
+
+
+        const appliedDocs = await Job.find({ 
+            status: 'Applied', 
+        }, 'company');
+
+        // const appliedCompanies = Job.find({ status: 'Applied' });
+        const appliedCompanies = new Set(
+            appliedDocs.map(doc => doc.company ? doc.company.trim().toLowerCase() : '').filter(Boolean)
+        );
+
+        // 3. Map over the jobs and attach the computed 'appliedBefore' flag
+        const jobsWithFlag = jobs.map(job => {
+            const companyNormalized = job.company ? job.company.trim().toLowerCase() : '';
+            const hasAppliedBefore = appliedCompanies.has(companyNormalized) && job.status !== 'Applied';
+            
+            return {
+                ...job.toObject(),
+                appliedBefore: hasAppliedBefore
+            };
+        });
+
+
+        res.json(jobsWithFlag);
+
     } catch (error) {
+        console.error('Error fetching jobs:', error);
+        res.status(500).json({ message: 'Error fetching jobs', error });
     }
 });
 
@@ -69,6 +93,88 @@ router.get('/emailScan/status', async (req, res) => {
         lastLogLine: lastLine
     });
 });
+
+
+// trigger applied email scanner
+router.post('/emailAppliedScan', async (req, res) => {
+    try {
+        if (isScanning) {
+            return res.status(400).json({ message: 'Already scanning' });
+        }
+
+        isScanning = true;
+        scanStartTime = Date.now();
+        lastScanDuration = null;
+
+        const { dryRun, noEnrich } = req.body;
+        const args = ['scripts/job_applied_declined.py'];
+
+        if (dryRun) args.push('--dry-run');
+        if (noEnrich) args.push('--no-enrich');
+
+        const rootDir = path.join(__dirname, '../../');
+        const logsDir = path.join(rootDir, 'logs');
+        const logFile = path.join(logsDir, 'job_applied_email.log');
+
+        if (!fs.existsSync(logsDir)) {
+            fs.mkdirSync(logsDir, { recursive: true });
+        }
+
+        archiveOldEmailScanLogs(logsDir, rootDir);
+
+        const timestampStr = getFormattedTimestamp();
+        const logFilename = `${timestampStr}_email_applied_scan.log`;
+        const logFilePath = path.join(logsDir, logFilename);
+        const logStream = fs.createWriteStream(logFilePath, { flags: 'a' });
+
+        currentLogFile = logFilePath; // Store it so status can read it
+
+    const pythonProcess = spawn('python3', args, {
+            cwd: rootDir,
+        });
+
+        let stdoutData = '';
+        let stderrData = '';
+
+        pythonProcess.on('error', (err) => {
+            console.error('Failed to start Python subprocess. Is Python installed and in your PATH?', err);
+            logStream.write(`ERROR: Failed to start Python process: ${err.message}\n`);
+            logStream.end();
+        });
+
+        // Pipe Python stdout and stderr directly into our log file stream
+        pythonProcess.stdout.pipe(logStream);
+        pythonProcess.stderr.pipe(logStream);
+
+        pythonProcess.stdout.on('data', data => { 
+            stdoutData += data.toString(); 
+        });
+
+        pythonProcess.stderr.on('data', data => { 
+            stderrData += data.toString(); 
+        });
+
+        pythonProcess.on('close', (code) => {
+            isScanning = false;
+            lastScanDuration = Math.round((Date.now() - scanStartTime) / 1000);
+
+            console.log(`Scanner finished with code ${code}. Log saved to ${logFilename}`);
+            logStream.end();
+        });
+
+        return res.json({
+            message: 'Scanner started',
+            pid: pythonProcess.pid,
+            logFile: logFilename
+        });
+        
+    } catch (err) {
+        console.error(err);
+        return res.status(500).json({ message: 'Server error triggering applied scan', error: err.message });
+    };
+});
+
+
 
 
 // trigger python email scanner
@@ -150,10 +256,35 @@ router.post('/emailScan', async (req, res) => {
     }
 });
 
-// PATCH update job
+
+// PATCH update job (supports single or batch update via ?batch=true)
+// PATCH update job by ID
+// PATCH update job (supports single or batch update via ?batch=true)
 router.patch('/:id', async (req, res) => {
     try {
         const { id } = req.params;
+        const { batch, company, title } = req.query;
+
+        // If batch is requested, update all documents matching company and title
+        if (batch === 'true' && company && title) {
+            const decodedCompany = decodeURIComponent(company);
+            const decodedTitle = decodeURIComponent(title);
+
+            const result = await Job.updateMany(
+                { 
+                    company: { $regex: new RegExp(`^${decodedCompany}$`, 'i') }, 
+                    title: { $regex: new RegExp(`^${decodedTitle}$`, 'i') } 
+                }, 
+                { $set: req.body }
+            );
+
+            return res.json({ 
+                message: 'Batch updated successfully', 
+                modifiedCount: result.modifiedCount 
+            });
+        }
+
+        // Standard single-item update
         const updatedJob = await Job.findByIdAndUpdate(
             id, 
             { $set: req.body }, 
@@ -166,29 +297,38 @@ router.patch('/:id', async (req, res) => {
 
         res.json({ message: 'Job updated successfully', job: updatedJob });
     } catch (error) {
-        res.status(500).json({ message: 'Error updating job', error });
+        console.error('Error updating job:', error);
+        res.status(500).json({ message: 'Error updating job', error: error.message });
     }
 });
 
-// DELETE (soft delete) job
+
+// DELETE (soft delete) all jobs with matching company and title
 router.delete('/:id', async (req, res) => {
     try {
-        const { id } = req.params;
-        const updatedJob = await Job.findByIdAndUpdate(
-            id, 
-            { deleted: true }, 
-            { returnDocument: true }
-        );
+        const { company, title } = req.query;
 
-        if (!updatedJob) {
-            return res.status(404).json({ message: 'Job not found' });
+        if (!company || !title) {
+            return res.status(400).json({ message: 'Company and title parameters are required' });
         }
 
-        res.json({ message: 'Job deleted successfully', job: updatedJob });
+        const result = await Job.updateMany(
+            { 
+                company: decodeURIComponent(company), 
+                title: decodeURIComponent(title) 
+            }, 
+            { deleted: true }
+        );
+
+        res.json({ 
+            message: 'Jobs deleted successfully', 
+            modifiedCount: result.modifiedCount 
+        });
     } catch (error) {
-        res.status(500).json({ message: 'Error deleting job', error });
+        res.status(500).json({ message: 'Error deleting jobs', error: error.message });
     }
 });
+
 
 // POST restore deleted job
 router.post('/:id/undo', async (req, res) => {

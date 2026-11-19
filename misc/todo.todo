@@ -1,5 +1,7 @@
 1 add favorites
 2 seperate url from apply links
-3 add roll down\up fopr company grouping
-4 add infinite scrolling, and pagination
+-3 add roll down\up for company grouping
+-4 add infinite scrolling, and pagination
 5 add outdated flag\status
+6 buttons to collapse\expand all groupings
+7 update headers with a count number there in contained
