@@ -9,7 +9,7 @@ const JobCard = React.memo(({
     getMsgIdColor, 
     onToggleBookmark,
     getDateGradationColor, 
-    getPlatformColor 
+    getPlatformColor,
 }) => {
     return (
         <div 
@@ -31,27 +31,38 @@ const JobCard = React.memo(({
                 </div>
 
                 <div className="flex flex-col items-end gap-2 shrink-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                         {/* ⭐️ Bookmark / Save Button */}
-                            <button 
-                                onClick={(e) => { e.stopPropagation(); onToggleBookmark(job._id, job.isSaved); }}
-                                className={`text-[22px] bg-transparent cursor-pointer border-none transition-colors ${
-                                    job.isSaved ? 'text-amber-500 hover:text-amber-600' : 'text-gray-300 hover:text-gray-400'
-                                }`}
-                                title={job.isSaved ? "Unsave job" : "Save job"}
-                            >
-                                {job.isSaved ? '★' : '☆'}
-                            </button>
+                        <button
+                            onClick={(e) => { e.stopPropagation(); onToggleBookmark(job._id, job.isSaved); }}
+                            className={`text-[22px] bg-transparent cursor-pointer border-none transition-colors ${
+                                job.isSaved ? 'text-amber-500 hover:text-amber-600' : 'text-gray-300 hover:text-gray-400'
+                            }`}
+                            title={job.isSaved ? 'Unsave job' : 'Save job'}
+                        >
+                            {job.isSaved ? '★' : '☆'}
+                        </button>
 
+                        {/* Single listing delete */}
+                        <button
+                            onClick={(e) => { e.stopPropagation(); onDelete(job._id, 'single'); }}
+                            title="Delete this single listing"
+                            className="rounded text-[10px] font-semibold bg-red-50 text-red-700 border border-red-200 px-1.5 py-0.5 hover:bg-red-100 cursor-pointer"
+                        >
+                            🗑️ x1
+                        </button>
 
-                                
-                            <button 
-                                onClick={(e) => { e.stopPropagation(); onDelete(job._id); }}
-                                className="rounded text-xs bg-transparent cursor-pointer border-none text-gray-400 hover:text-red-600"
-                            >
-                                ❌
-                            </button>
+                        {/* Whole series delete (matching title + company) */}
+                        <button
+                            onClick={(e) => { e.stopPropagation(); onDelete(job._id, 'series'); }}
+                            title="Delete all listings with matching title and company"
+                            className="rounded text-[10px] font-semibold bg-red-100 text-red-800 border border-red-300 px-1.5 py-0.5 hover:bg-red-200 cursor-pointer"
+                        >
+                            🗑️ All
+                        </button>
                     </div>
+
+
 
                     
                     {job.status === 'Applied' ? (
@@ -72,9 +83,9 @@ const JobCard = React.memo(({
             {/* Title and Date Gradation Badge */}
             <div className="text-center mb-2">
                 <h3 className="text-base font-semibold text-gray-900 mb-0.5 leading-snug">
-                    {job.title || 'Untitled Role'}
+                    {job.title || 'Untitled Role'} ({job.duplicateCount ?? 1})
                 </h3>
-                
+
                 <div 
                     style={{ 
                         backgroundColor: getDateGradationColor(job.date || job.last_updated), 

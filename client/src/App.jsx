@@ -11,10 +11,22 @@ import JobCard from './components/JobCard';
 
 
 
-function Row({ index, style, rows, selectedJob, setSelectedJob, handleDeleteJob,
-               handlePatchJob, handleToggleBookmark,toggleCompanyCollapse, getMsgIdColor,
-               getDateGradationColor, getPlatformColor }) {
-    const row = rows[index];
+function Row({
+    index,
+    style,
+    rows,
+    selectedJob,
+    setSelectedJob,
+    handleDeleteJob,
+    handleApplyJob,
+    handleToggleBookmark,
+    toggleCompanyCollapse,
+    getMsgIdColor,
+    getDateGradationColor,
+    getPlatformColor,
+    duplicateCounts,
+}) {
+const row = rows[index];
 
     if (row.type === 'header') {
         return (
@@ -22,7 +34,7 @@ function Row({ index, style, rows, selectedJob, setSelectedJob, handleDeleteJob,
                 <div
                     onClick={() => toggleCompanyCollapse(row.groupKey)}
                     className="bg-gray-200 px-3 py-1.5 rounded text-[11px] font-bold text-gray-700 flex justify-between items-center cursor-pointer hover:bg-gray-300 transition-colors duration-200"
-                    title={ row.groupKey }
+                    title={row.groupKey}
                 >
                     <span className="truncate pr-2">
                         <span>{row.isCollapsed ? '▶' : '▼'}</span>
@@ -36,6 +48,8 @@ function Row({ index, style, rows, selectedJob, setSelectedJob, handleDeleteJob,
         );
     }
 
+    const key = `${(row.job.title || '').trim().toLowerCase()}|||${(row.job.company || '').trim().toLowerCase()}`;
+
     return (
         <div style={style} className={`px-4 py-1.5 ${row.grouped ? 'pl-6' : ''}`}>
             <JobCard
@@ -44,10 +58,11 @@ function Row({ index, style, rows, selectedJob, setSelectedJob, handleDeleteJob,
                 onSelect={setSelectedJob}
                 onDelete={handleDeleteJob}
                 onToggleBookmark={handleToggleBookmark}
-                onApply={(id) => handlePatchJob(id, { status: 'Applied' })}
+                onApply={handleApplyJob}
                 getMsgIdColor={getMsgIdColor}
                 getDateGradationColor={getDateGradationColor}
                 getPlatformColor={getPlatformColor}
+                duplicateCount={duplicateCounts?.get(key) ?? row.job.duplicateCount ?? 1}
             />
         </div>
     );
@@ -68,8 +83,8 @@ function App() {
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [selectedJobId, setSelectedJobId] = useState(null);
     
-    const [deletedJobData, setDeletedJobData] = useState(null);
-    const [undoTimer, setUndoTimer] = useState(null);
+    // const [deletedJobData, setDeletedJobData] = useState(null);
+    // const [undoTimer, setUndoTimer] = useState(null);
     const [sortBy, setSortBy] = useState(localStorage.getItem('sortBy') || 'date-asc');
     const [searchTerm, setSearchTerm] = useState(localStorage.getItem('searchTerm') || '');
     const [isScanning, setIsScanning] = useState(false);
@@ -106,6 +121,42 @@ function App() {
         setCollapsedCompanies({});
     };
 
+
+    const [groupByCompanyThenTitle, setGroupByCompanyThenTitle] = useState(() => {
+        const saved = localStorage.getItem('groupByCompanyThenTitle');
+        return saved !== null ? JSON.parse(saved) : false;
+    });
+
+    useEffect(() => {
+        localStorage.setItem('groupByCompanyThenTitle', JSON.stringify(groupByCompanyThenTitle));
+    }, [groupByCompanyThenTitle]);
+
+    const handleGroupByCompanyChange = (checked) => {
+        setGroupByCompany(checked);
+        if (checked) {
+            setGroupByCompanyAndTitle(false);
+            setGroupByCompanyThenTitle(false);
+        }
+    };
+
+    const handleGroupByCompanyAndTitleChange = (checked) => {
+        setGroupByCompanyAndTitle(checked);
+        if (checked) {
+            setGroupByCompany(false);
+            setGroupByCompanyThenTitle(false);
+        }
+    };
+
+    const handleGroupByCompanyThenTitleChange = (checked) => {
+        setGroupByCompanyThenTitle(checked);
+        if (checked) {
+            setGroupByCompany(false);
+            setGroupByCompanyAndTitle(false);
+        }
+    };
+
+
+
     // const [collapsedGroupByCompanyAndTitle, setCollapsedGroupByCompanyAndTitle] = useState({});
 
     const [groupByCompanyAndTitle, setGroupByCompanyAndTitle] = useState(() => {
@@ -113,21 +164,13 @@ function App() {
         return saved !== null ? JSON.parse(saved) : false;
     });
 
+
+
     const toggleCompanyAndTitleCollapse = (groupKey) => {
         setCollapsedCompanies((prev) => ({
             ...prev,
             [groupKey]: !prev[groupKey],
         }));
-    };
-
-    const handleGroupByCompanyChange = (checked) => {
-        setGroupByCompany(checked);
-        if (checked) setGroupByCompanyAndTitle(false);
-    };
-
-    const handleGroupByCompanyAndTitleChange = (checked) => {
-        setGroupByCompanyAndTitle(checked);
-        if (checked) setGroupByCompany(false);
     };
 
 
@@ -156,6 +199,32 @@ function App() {
         }
     };
 
+
+
+    const [actionPopup, setActionPopup] = useState(null); // { message, count, undoIds }
+    const [popupTimer, setPopupTimer] = useState(null);
+
+    const showActionPopup = (message, count, undoIds = null) => {
+        if (popupTimer) clearTimeout(popupTimer);
+        setActionPopup({ message, count, undoIds });
+
+        const timer = setTimeout(() => {
+            setActionPopup(null);
+            setPopupTimer(null);
+        }, 6000);
+        setPopupTimer(timer);
+    };
+
+    const duplicateCounts = useMemo(() => {
+        const counts = new Map();
+        jobs.forEach((job) => {
+            const normTitle = (job.title || '').trim().toLowerCase();
+            const normCompany = (job.company || '').trim().toLowerCase();
+            const key = `${normTitle}|||${normCompany}`;
+            counts.set(key, (counts.get(key) || 0) + 1);
+        });
+        return counts;
+    }, [jobs]);
 
 
     // Switchable mode: 'any' (matches at least one) or 'all' (must match every keyword)
@@ -334,6 +403,10 @@ function App() {
 
         setGroupByCompanyAndTitle(false);
         localStorage.removeItem('groupByCompanyAndTitle');
+
+        setGroupByCompanyThenTitle(false);
+        localStorage.removeItem('groupByCompanyThenTitle');
+
     };
 
 
@@ -519,6 +592,64 @@ function App() {
         }
     };
 
+    // handleRunJobListingScan 
+    const handleRunJobListingScan = async () => {
+        setIsScanning(true);
+        setScanMessage('Scanning emails...1');
+
+        try{
+            const response = await axios.post('http://localhost:5000/api/jobs/emailJobScan1', {
+                dryRun: false,
+                noEnrich: false,
+            });
+
+            setScanMessage(response.data.message || 'Scanning emails in background');
+
+            const pollInterval = setInterval( async () => {
+                try{
+                    const statusRes = await axios.get('http://localhost:5000/api/jobs/emailScan/status');
+
+                    setScanMessage(  `Last log line: ${statusRes.data.lastLogLine || 'N/A'}` );    
+
+
+                    if( !statusRes.data.isScanning ){
+                        clearInterval( pollInterval );
+
+                        fetchJobs();
+                        setIsScanning(false);
+
+                        const durationMsg = statusRes.data.duration 
+                            ? `Email scan complete (${statusRes.data.duration}s) \n Last log line: ${statusRes.data.lastLogLine || 'N/A'}` 
+                            : 'Email scan complete!';
+
+                        setScanMessage(durationMsg);
+
+                        // Auto-hide success message after 6 seconds
+                        setTimeout(() => {
+                            setScanMessage('');
+                        }, 6000);
+                    }
+
+                } catch( pollErr ){
+                    console.error("Error checking scan status", pollErr);
+                }
+            }, 5000);
+
+
+        } catch(error){
+            console.error('Error scanning emails:', error);
+            setScanMessage('Error scanning emails');
+            setIsScanning(false);
+        }
+    };
+
+
+
+
+
+
+
+
     const handleRunEmailAppliedScan = async () => {
         setIsScanning(true);
         setScanMessage('Scanning emails...1');
@@ -647,85 +778,184 @@ function App() {
     // };
 
 
-const handleDeleteJob = async (jobId) => {
+// const handleDeleteJob = async (jobId) => {
+//     if (!jobId) return;
+
+//     const jobToDelete = jobs.find((j) => j._id === jobId);
+//     if (!jobToDelete) return;
+
+//     if (undoTimer) {
+//         clearTimeout(undoTimer);
+//     }
+
+//     try {
+//         // 1. Send company and title in the query params
+//         const encodedCompany = encodeURIComponent(jobToDelete.company);
+//         const encodedTitle = encodeURIComponent(jobToDelete.title);
+
+//         await axios.delete(`http://localhost:5000/api/jobs/${jobId}?company=${encodedCompany}&title=${encodedTitle}`);
+
+//         // 2. Update local state to remove ALL matching jobs visually (not just the single jobId)
+//         setJobs((prevJobs) => {
+//             const updatedJobs = prevJobs.filter(
+//                 (job) => !(job.company === jobToDelete.company && job.title === jobToDelete.title)
+//             );
+//             if (selectedJob && selectedJob.company === jobToDelete.company && selectedJob.title === jobToDelete.title) {
+//                 setSelectedJob(updatedJobs.length > 0 ? updatedJobs[0] : null);
+//             }
+//             return updatedJobs;
+//         });
+
+//         setDeletedJobData(jobToDelete);
+
+//         const timer = setTimeout(() => {
+//             setDeletedJobData(null);
+//             setUndoTimer(null);
+//         }, 60000);
+
+//         setUndoTimer(timer);
+//     } catch (error) {
+//         console.error("Error deleting job listings:", error);
+//     }
+// };
+
+const handleDeleteJob = async (jobId, scope = 'series') => {
     if (!jobId) return;
 
     const jobToDelete = jobs.find((j) => j._id === jobId);
     if (!jobToDelete) return;
 
-    if (undoTimer) {
-        clearTimeout(undoTimer);
-    }
+    const matchingJobs =
+        scope === 'single'
+            ? [jobToDelete]
+            : jobs.filter(
+                  (job) =>
+                      (job.company || '').trim().toLowerCase() ===
+                          (jobToDelete.company || '').trim().toLowerCase() &&
+                      (job.title || '').trim().toLowerCase() ===
+                          (jobToDelete.title || '').trim().toLowerCase()
+              );
+
+    const matchingIds = new Set(matchingJobs.map((j) => j._id));
 
     try {
-        // 1. Send company and title in the query params
-        const encodedCompany = encodeURIComponent(jobToDelete.company);
-        const encodedTitle = encodeURIComponent(jobToDelete.title);
+        const encodedCompany = encodeURIComponent(jobToDelete.company || '');
+        const encodedTitle = encodeURIComponent(jobToDelete.title || '');
+        const url =
+            scope === 'single'
+                ? `http://localhost:5000/api/jobs/${jobId}?scope=single`
+                : `http://localhost:5000/api/jobs/${jobId}?scope=series&company=${encodedCompany}&title=${encodedTitle}`;
 
-        await axios.delete(`http://localhost:5000/api/jobs/${jobId}?company=${encodedCompany}&title=${encodedTitle}`);
+        const response = await axios.delete(url);
+        const modifiedCount = response.data?.modifiedCount ?? matchingJobs.length;
 
-        // 2. Update local state to remove ALL matching jobs visually (not just the single jobId)
         setJobs((prevJobs) => {
-            const updatedJobs = prevJobs.filter(
-                (job) => !(job.company === jobToDelete.company && job.title === jobToDelete.title)
-            );
-            if (selectedJob && selectedJob.company === jobToDelete.company && selectedJob.title === jobToDelete.title) {
+            const updatedJobs = prevJobs.filter((job) => !matchingIds.has(job._id));
+            if (selectedJob && matchingIds.has(selectedJob._id)) {
                 setSelectedJob(updatedJobs.length > 0 ? updatedJobs[0] : null);
             }
             return updatedJobs;
         });
 
-        setDeletedJobData(jobToDelete);
-
-        const timer = setTimeout(() => {
-            setDeletedJobData(null);
-            setUndoTimer(null);
-        }, 60000);
-
-        setUndoTimer(timer);
+        showActionPopup(
+            `Deleted "${jobToDelete.title || 'Untitled Role'}"`,
+            modifiedCount,
+            matchingJobs
+        );
     } catch (error) {
-        console.error("Error deleting job listings:", error);
+        console.error('Error deleting job listings:', error);
     }
 };
 
     const handlePatchJob = async (jobId, updatedFields) => {
-    if (!jobId) return;
+        if (!jobId) return;
 
-    try {
-        // Send PATCH request instead of PUT
-        const response = await axios.patch(`http://localhost:5000/api/jobs/${jobId}`, updatedFields);
-        const updatedJobFromServer = response.data.job;
+        try {
+            // Send PATCH request instead of PUT
+            const response = await axios.patch(`http://localhost:5000/api/jobs/${jobId}`, updatedFields);
+            const updatedJobFromServer = response.data.job;
 
-        // Update the local jobs state
-        setJobs((prevJobs) =>
-        prevJobs.map((job) => (job._id === jobId ? updatedJobFromServer : job))
-        );
+            // Update the local jobs state
+            setJobs((prevJobs) =>
+            prevJobs.map((job) => (job._id === jobId ? updatedJobFromServer : job))
+            );
 
-        // Update selected job if it matches
-        if (selectedJob && selectedJob._id === jobId) {
-        setSelectedJob(updatedJobFromServer);
+            // Update selected job if it matches
+            if (selectedJob && selectedJob._id === jobId) {
+            setSelectedJob(updatedJobFromServer);
+            }
+        } catch (error) {
+            console.error('Error patching job listing:', error);
         }
-    } catch (error) {
-        console.error('Error patching job listing:', error);
-    }
+    };
+
+    const handleApplyJob = async (jobId) => {
+        if (!jobId) return;
+
+        try {
+            const response = await axios.patch(`http://localhost:5000/api/jobs/${jobId}`, {
+                status: 'Applied',
+            });
+
+            const updatedJobFromServer = response.data.job;
+            const modifiedCount = response.data?.modifiedCount ?? 1;
+
+            setJobs((prevJobs) =>
+                prevJobs.map((job) => (job._id === jobId ? updatedJobFromServer : job))
+            );
+
+            if (selectedJob && selectedJob._id === jobId) {
+                setSelectedJob(updatedJobFromServer);
+            }
+
+            showActionPopup(
+                `Marked "${updatedJobFromServer?.title || 'Job'}" as Applied`,
+                modifiedCount
+            );
+        } catch (error) {
+            console.error('Error marking job as applied:', error);
+        }
     };
 
     // Add the handleUndo function
-    const handleUndoDelete = async () => {
-        if (!deletedJobData) return;
+    // const handleUndoDelete = async () => {
+    //     if (!deletedJobData) return;
 
-        if (undoTimer) {
-            clearTimeout(undoTimer);
-            setUndoTimer(null);
+    //     if (undoTimer) {
+    //         clearTimeout(undoTimer);
+    //         setUndoTimer(null);
+    //     }
+
+    //     try {
+    //         await axios.post(`http://localhost:5000/api/jobs/${deletedJobData._id}/undo`);
+
+    //         // Put the job back into the list
+    //         setJobs((prevJobs) => [deletedJobData, ...prevJobs]);
+    //         setSelectedJob(deletedJobData);
+    //         setDeletedJobData(null);
+    //     } catch (error) {
+    //         console.error('Error undoing deletion:', error);
+    //     }
+    // };
+
+    const handleUndoDelete = async () => {
+        if (!actionPopup?.undoIds?.length) return;
+
+        if (popupTimer) {
+            clearTimeout(popupTimer);
+            setPopupTimer(null);
         }
 
         try {
-            await axios.post(`http://localhost:5000/api/jobs/${deletedJobData._id}/undo`);
+            await Promise.all(
+                actionPopup.undoIds.map((job) =>
+                    axios.post(`http://localhost:5000/api/jobs/${job._id}/undo`)
+                )
+            );
 
-            // Put the job back into the list
-            setJobs((prevJobs) => [deletedJobData, ...prevJobs]);
-            setSelectedJob(deletedJobData);
-            setDeletedJobData(null);
+            setJobs((prevJobs) => [...actionPopup.undoIds, ...prevJobs]);
+            setSelectedJob(actionPopup.undoIds[0]);
+            setActionPopup(null);
         } catch (error) {
             console.error('Error undoing deletion:', error);
         }
@@ -1337,17 +1567,18 @@ const handleDeleteJob = async (jobId) => {
             rowComponent={Row}
             rowCount={rows.length}
             rowHeight={rowHeight}
-            rowProps={{ 
-                rows, 
-                selectedJob, 
-                setSelectedJob, 
-                handleDeleteJob, 
-                handlePatchJob,
+            rowProps={{
+                rows,
+                selectedJob,
+                setSelectedJob,
+                handleDeleteJob,
+                handleApplyJob,
                 handleToggleBookmark,
-                toggleCompanyCollapse, 
-                getMsgIdColor, 
-                getDateGradationColor, 
-                getPlatformColor 
+                toggleCompanyCollapse,
+                getMsgIdColor,
+                getDateGradationColor,
+                getPlatformColor,
+                duplicateCounts,
             }}
             style={{ height: '100%' }}
         />
@@ -1490,32 +1721,54 @@ const handleDeleteJob = async (jobId) => {
             message="Are you sure you want to remove this job listing? It will no longer appear in your active list."
         />
 
-      {/* 🪟 Undo Popup Banner */}
-      {deletedJobData && (
+        {/* 🪟 Undo Popup Banner */}
+        {/* {deletedJobData && (
         <div className="items-center text-white text-sm bg-[#333] fixed flex gap-4 z-[1000] py-3 px-5 rounded-lg left-1/2 -translate-x-1/2 bottom-5 shadow-lg">
-          <span>Deleted "{deletedJobData.title}"</span>
-          <button 
+            <span>Deleted "{deletedJobData.title}"</span>
+            <button 
             onClick={handleUndoDelete}
             className="hover:bg-blue-700 bg-blue-600 text-white rounded cursor-pointer font-bold px-3 py-1.5 border-none"
-          >
+            >
             Undo
-          </button>
+            </button>
         </div>
-      )}
+        )} */}
 
-      {/* 🪟 Scan Status Banner (Same structure as deleted banner) */}
-      {scanMessage && (
+        {/* 🪟 Scan Status Banner (Same structure as deleted banner) */}
+        {scanMessage && (
         <div className="items-center text-white text-sm bg-[#333] fixed flex gap-4 z-[1000] py-3 px-5 rounded-lg left-1/2 -translate-x-1/2 bottom-5 shadow-lg">
-          <span>{scanMessage}</span>
-          {/* Optional: Add a close button if it doesn't auto-dismiss */}
-          <button 
+            <span>{scanMessage}</span>
+            {/* Optional: Add a close button if it doesn't auto-dismiss */}
+            <button 
             onClick={() => setScanMessage('')}
             className="hover:bg-gray-600 bg-gray-700 text-white rounded cursor-pointer font-bold px-2 py-1 border-none text-xs"
-          >
+            >
             ✕
-          </button>
+            </button>
         </div>
-      )}
+        )}
+
+        {actionPopup && (
+            <div className="items-center text-white text-sm bg-[#333] fixed flex gap-3 z-[1000] py-3 px-5 rounded-lg left-1/2 -translate-x-1/2 bottom-5 shadow-lg">
+                <span>
+                    {actionPopup.message} ({actionPopup.count})
+                </span>
+                {actionPopup.undoIds && (
+                    <button
+                        onClick={handleUndoDelete}
+                        className="hover:bg-blue-700 bg-blue-600 text-white rounded cursor-pointer font-bold px-3 py-1.5 border-none"
+                    >
+                        Undo
+                    </button>
+                )}
+                <button
+                    onClick={() => setActionPopup(null)}
+                    className="hover:bg-gray-600 bg-gray-700 text-white rounded cursor-pointer font-bold px-2 py-1 border-none text-xs"
+                >
+                    ✕
+                </button>
+            </div>
+        )}
 
     </div>
   );

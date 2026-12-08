@@ -501,19 +501,46 @@ def save_jobs_to_mongo(jobs, collection, logger):
 
 # ==================== GOOGLE AUTH ====================
 
+def _save_gmail_creds(creds, logger):
+    payload = creds.to_json()
+    try:
+        os.makedirs(os.path.dirname(TOKEN_PATH) or ".", exist_ok=True)
+        with open(TOKEN_PATH, 'w') as token_file:
+            token_file.write(payload)
+    except OSError as e:
+        logger.error(f"Could not write {TOKEN_PATH}: {e}")
+    try:
+        _save_dotenv_value("GMAIL_TOKEN_JSON", payload, ENV_FILE)
+    except OSError as e:
+        logger.error(f"Could not write GMAIL_TOKEN_JSON to {ENV_FILE}: {e}")
+    logger.info("Gmail token stored in secrets/token.json and .env (GMAIL_TOKEN_JSON).")
+
+
 def _load_or_create_gmail_creds(logger) -> Credentials:
     creds = None
+    source = "none"
 
-    token_json = _env("GMAIL_TOKEN_JSON")
-    if token_json:
+    # token.json is kept current on every save, so it takes priority.
+    if os.path.exists(TOKEN_PATH):
         try:
-            creds = Credentials.from_authorized_user_info(json.loads(token_json), SCOPES)
+            creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+            source = "secrets/token.json"
         except Exception as e:
-            logger.warning(f"Could not parse GMAIL_TOKEN_JSON from .env ({e}); ignoring it.")
+            logger.warning(f"Could not read {TOKEN_PATH} ({e}); trying GMAIL_TOKEN_JSON.")
             creds = None
 
-    if not creds and os.path.exists(TOKEN_PATH):
-        creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+    # Fallback: env var / .env (e.g. when token.json isn't available).
+    if not creds:
+        token_json = _env("GMAIL_TOKEN_JSON")
+        if token_json:
+            try:
+                creds = Credentials.from_authorized_user_info(json.loads(token_json), SCOPES)
+                source = "GMAIL_TOKEN_JSON"
+            except Exception as e:
+                logger.warning(f"Could not parse GMAIL_TOKEN_JSON ({e}); ignoring it.")
+                creds = None
+
+    logger.info(f"Gmail creds source: {source}")
 
     if not creds or not creds.valid:
         refreshed = False
@@ -528,11 +555,7 @@ def _load_or_create_gmail_creds(logger) -> Credentials:
             flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_PATH, SCOPES)
             creds = flow.run_local_server(port=0)
 
-        _save_dotenv_value("GMAIL_TOKEN_JSON", creds.to_json(), ENV_FILE)
-        os.makedirs(os.path.dirname(TOKEN_PATH) or ".", exist_ok=True)
-        with open(TOKEN_PATH, 'w') as token_file:
-            token_file.write(creds.to_json())
-        logger.info("Gmail token stored in .env (GMAIL_TOKEN_JSON) and secrets/token.json.")
+        _save_gmail_creds(creds, logger)
 
     return creds
 
