@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { List, useDynamicRowHeight } from 'react-window';
 import axios from 'axios';
 import ConfirmModal from './components/ConfirmModal';
@@ -21,6 +21,7 @@ function Row({
     duplicateCounts,
 }) {
     const row = rows[index];
+    if (!row) return null;
 
     if (row.type === 'header') {
         return (
@@ -112,6 +113,7 @@ function App() {
     const platformDropdownRef = React.useRef(null);
     const locationDropdownRef = React.useRef(null);
     const companyDropdownRef = React.useRef(null);
+    const listRef = useRef(null);
 
     const [jobs, setJobs] = useState([]);
     const [selectedJob, setSelectedJob] = useState(null);
@@ -126,6 +128,15 @@ function App() {
     const [scanMessage, setScanMessage] = useState('');
 
     const [collapsedCompanies, setCollapsedCompanies] = useState({});
+
+    const [excludeAppliedBefore, setExcludeAppliedBefore] = useState(() => {
+        const saved = localStorage.getItem('excludeAppliedBefore');
+        return saved !== null ? JSON.parse(saved) : false;
+    });
+
+    useEffect(() => {
+        localStorage.setItem('excludeAppliedBefore', JSON.stringify(excludeAppliedBefore));
+    }, [excludeAppliedBefore]);
 
     const [groupByCompany, setGroupByCompany] = useState(() => {
         const saved = localStorage.getItem('groupByCompany');
@@ -202,7 +213,7 @@ function App() {
         }
     };
 
-    const [actionPopup, setActionPopup] = useState(null); // { message, count, undoIds }
+    const [actionPopup, setActionPopup] = useState(null);
     const [popupTimer, setPopupTimer] = useState(null);
 
     const showActionPopup = (message, count, undoIds = null) => {
@@ -227,15 +238,21 @@ function App() {
         return counts;
     }, [jobs]);
 
-    // Switchable mode: 'any' (matches at least one) or 'all' (must match every keyword)
-    const [keywordMatchMode, setKeywordMatchMode] = useState(localStorage.getItem('keywordMatchMode') || 'any');
-    const [statusFilter, setStatusFilter] = useState(localStorage.getItem('statusFilter') || 'not_applied');
-    const [remoteFilter, setRemoteFilter] = useState(localStorage.getItem('remoteFilter') || 'all');
-    const [usEligibleFilter, setUsEligibleFilter] = useState(localStorage.getItem('usEligibleFilter') || 'all');
+    const [keywordMatchMode, setKeywordMatchMode] = useState(
+        localStorage.getItem('keywordMatchMode') || 'any'
+    );
+    const [statusFilter, setStatusFilter] = useState(
+        localStorage.getItem('statusFilter') || 'not_applied'
+    );
+    const [remoteFilter, setRemoteFilter] = useState(
+        localStorage.getItem('remoteFilter') || 'all'
+    );
+    const [usEligibleFilter, setUsEligibleFilter] = useState(
+        localStorage.getItem('usEligibleFilter') || 'all'
+    );
 
     const rowHeight = useDynamicRowHeight({ defaultRowHeight: 140 });
 
-    // General keywords list
     const [generalKeywords, setGeneralKeywords] = useState(() => {
         try {
             return JSON.parse(localStorage.getItem('generalKeywords')) || [];
@@ -244,7 +261,6 @@ function App() {
         }
     });
 
-    // Exclude keyword tags list
     const [removeKeywords, setRemoveKeywords] = useState(() => {
         try {
             return JSON.parse(localStorage.getItem('removeKeywords')) || [];
@@ -273,7 +289,10 @@ function App() {
         return uniqueCompanies;
     });
 
-    // Extract unique platform options dynamically
+    useEffect(() => {
+        localStorage.setItem('companyFilter', JSON.stringify(companyFilter));
+    }, [companyFilter]);
+
     const uniquePlatforms = React.useMemo(() => {
         return [...new Set(jobs.map((job) => job.platform).filter(Boolean))].sort();
     }, [jobs]);
@@ -298,7 +317,6 @@ function App() {
 
     const [isLocationDropdownOpen, setIsLocationDropdownOpen] = useState(false);
 
-    // Extract unique location options dynamically
     const uniqueLocations = React.useMemo(() => {
         return [...new Set(jobs.map((job) => job.location).filter(Boolean))].sort();
     }, [jobs]);
@@ -351,6 +369,20 @@ function App() {
         { value: 'not_applied', label: 'Not Applied' },
     ];
 
+    const appliedJobKeys = useMemo(() => {
+        const keys = new Set();
+        jobs.forEach((job) => {
+            if (job.status === 'Applied') {
+                const normCompany = (job.company || '').trim().toLowerCase();
+                const normTitle = (job.title || '').trim().toLowerCase();
+                if (normCompany || normTitle) {
+                    keys.add(`${normCompany}|||${normTitle}`);
+                }
+            }
+        });
+        return keys;
+    }, [jobs]);
+
     const handleReset = () => {
         setSearchTerm('');
         localStorage.removeItem('searchTerm');
@@ -393,6 +425,9 @@ function App() {
 
         setGroupByCompanyThenTitle(false);
         localStorage.removeItem('groupByCompanyThenTitle');
+
+        setExcludeAppliedBefore(false);
+        localStorage.removeItem('excludeAppliedBefore');
     };
 
     const filteredAndSortedJobs = React.useMemo(() => {
@@ -432,6 +467,14 @@ function App() {
                     return !containsKeyword;
                 });
 
+                // const matchesExcludeAppliedBefore = !excludeAppliedBefore || !job.appliedBefore;
+                const normCompany = (job.company || '').trim().toLowerCase();
+                const normTitle = (job.title || '').trim().toLowerCase();
+                const isSameAsAppliedJob =
+                    job.status !== 'Applied' && appliedJobKeys.has(`${normCompany}|||${normTitle}`);
+
+                const matchesExcludeAppliedBefore = !excludeAppliedBefore || !isSameAsAppliedJob;
+
                 const matchesGeneralKeywords =
                     generalKeywords.length === 0 ||
                     (keywordMatchMode === 'any'
@@ -460,6 +503,7 @@ function App() {
                     matchStatusFilter &&
                     matchesRemoveKeywords &&
                     matchCompanyFilter &&
+                    matchesExcludeAppliedBefore &&
                     matchesGeneralKeywords
                 );
             })
@@ -485,6 +529,7 @@ function App() {
             });
     }, [
         jobs,
+        appliedJobKeys,
         searchTerm,
         locationFilter,
         usEligibleFilter,
@@ -495,6 +540,7 @@ function App() {
         keywordMatchMode,
         sortBy,
         companyFilter,
+        excludeAppliedBefore,
     ]);
 
     let groupedJobs = null;
@@ -547,6 +593,152 @@ function App() {
         setCollapsedCompanies(allExpanded);
     };
 
+    const handleToggleAllHeaders = () => {
+        if (groupByCompanyThenTitle) {
+            const keys = [];
+            filteredAndSortedJobs.forEach((job) => {
+                const companyName = job.company || 'Unknown Company';
+                const jobTitle = job.title || 'Untitled Role';
+                keys.push(`company:${companyName}`);
+                keys.push(`title:${companyName}|||${jobTitle}`);
+            });
+            const uniqueKeys = [...new Set(keys)];
+            const allCollapsedNow =
+                uniqueKeys.length > 0 &&
+                uniqueKeys.every((k) =>
+                    k.startsWith('title:')
+                        ? (collapsedCompanies[k] ?? true) === true
+                        : !!collapsedCompanies[k]
+                );
+
+            const next = { ...collapsedCompanies };
+            uniqueKeys.forEach((k) => {
+                next[k] = !allCollapsedNow;
+            });
+            setCollapsedCompanies(next);
+            return;
+        }
+
+        if (!groupedJobs) return;
+        const groupKeys = Object.keys(groupedJobs);
+        const allCollapsedNow =
+            groupKeys.length > 0 && groupKeys.every((k) => !!collapsedCompanies[k]);
+
+        const next = { ...collapsedCompanies };
+        groupKeys.forEach((k) => {
+            next[k] = !allCollapsedNow;
+        });
+        setCollapsedCompanies(next);
+    };
+
+    const handleToggleCompanyHeaders = () => {
+        if (groupByCompanyThenTitle) {
+            const companyKeys = [
+                ...new Set(
+                    filteredAndSortedJobs.map(
+                        (job) => `company:${job.company || 'Unknown Company'}`
+                    )
+                ),
+            ];
+            const allCollapsedNow =
+                companyKeys.length > 0 && companyKeys.every((k) => !!collapsedCompanies[k]);
+
+            const next = { ...collapsedCompanies };
+            companyKeys.forEach((k) => {
+                next[k] = !allCollapsedNow;
+            });
+            setCollapsedCompanies(next);
+            return;
+        }
+
+        if (!groupByCompany || !groupedJobs) return;
+        const keys = Object.keys(groupedJobs);
+        const allCollapsedNow = keys.length > 0 && keys.every((k) => !!collapsedCompanies[k]);
+
+        const next = { ...collapsedCompanies };
+        keys.forEach((k) => {
+            next[k] = !allCollapsedNow;
+        });
+        setCollapsedCompanies(next);
+    };
+
+    const handleToggleTitleHeaders = () => {
+        if (!groupByCompanyThenTitle) return;
+
+        const titleKeys = [
+            ...new Set(
+                filteredAndSortedJobs.map((job) => {
+                    const companyName = job.company || 'Unknown Company';
+                    const jobTitle = job.title || 'Untitled Role';
+                    return `title:${companyName}|||${jobTitle}`;
+                })
+            ),
+        ];
+
+        const allCollapsedNow =
+            titleKeys.length > 0 &&
+            titleKeys.every((k) => (collapsedCompanies[k] ?? true) === true);
+
+        const next = { ...collapsedCompanies };
+        titleKeys.forEach((k) => {
+            next[k] = !allCollapsedNow;
+        });
+        setCollapsedCompanies(next);
+    };
+
+    const { isAllCollapsed, isCompanyCollapsed, isTitleCollapsed } = useMemo(() => {
+        if (groupByCompanyThenTitle) {
+            const companyKeys = [
+                ...new Set(
+                    filteredAndSortedJobs.map(
+                        (job) => `company:${job.company || 'Unknown Company'}`
+                    )
+                ),
+            ];
+            const titleKeys = [
+                ...new Set(
+                    filteredAndSortedJobs.map((job) => {
+                        const companyName = job.company || 'Unknown Company';
+                        const jobTitle = job.title || 'Untitled Role';
+                        return `title:${companyName}|||${jobTitle}`;
+                    })
+                ),
+            ];
+
+            const companyState =
+                companyKeys.length > 0 && companyKeys.every((k) => !!collapsedCompanies[k]);
+            const titleState =
+                titleKeys.length > 0 &&
+                titleKeys.every((k) => (collapsedCompanies[k] ?? true) === true);
+
+            return {
+                isAllCollapsed: companyState && titleState,
+                isCompanyCollapsed: companyState,
+                isTitleCollapsed: titleState,
+            };
+        }
+
+        const groupKeys = groupedJobs ? Object.keys(groupedJobs) : [];
+        const allState =
+            groupKeys.length > 0 && groupKeys.every((k) => !!collapsedCompanies[k]);
+
+        return {
+            isAllCollapsed: allState,
+            isCompanyCollapsed: groupByCompany ? allState : false,
+            isTitleCollapsed: false,
+        };
+    }, [
+        groupByCompany,
+        groupByCompanyThenTitle,
+        filteredAndSortedJobs,
+        groupedJobs,
+        collapsedCompanies,
+    ]);
+
+    
+
+
+
     const rows = useMemo(() => {
         if (groupByCompanyThenTitle) {
             const byCompany = Object.groupBy(
@@ -557,17 +749,17 @@ function App() {
             const out = [];
             for (const [companyName, companyJobs] of Object.entries(byCompany)) {
                 const companyKey = `company:${companyName}`;
-                const isCompanyCollapsed = !!collapsedCompanies[companyKey];
+                const isCompanyCollapsedNow = !!collapsedCompanies[companyKey];
 
                 out.push({
                     type: 'company-header',
                     groupKey: companyKey,
                     label: companyName,
                     count: companyJobs.length,
-                    isCollapsed: isCompanyCollapsed,
+                    isCollapsed: isCompanyCollapsedNow,
                 });
 
-                if (!isCompanyCollapsed) {
+                if (!isCompanyCollapsedNow) {
                     const byTitle = Object.groupBy(
                         companyJobs,
                         (job) => job.title || 'Untitled Role'
@@ -575,17 +767,17 @@ function App() {
 
                     for (const [jobTitle, titleJobs] of Object.entries(byTitle)) {
                         const titleKey = `title:${companyName}|||${jobTitle}`;
-                        const isTitleCollapsed = collapsedCompanies[titleKey] ?? true;
+                        const isTitleCollapsedNow = collapsedCompanies[titleKey] ?? true;
 
                         out.push({
                             type: 'title-header',
                             groupKey: titleKey,
                             label: jobTitle,
                             count: titleJobs.length,
-                            isCollapsed: isTitleCollapsed,
+                            isCollapsed: isTitleCollapsedNow,
                         });
 
-                        if (!isTitleCollapsed) {
+                        if (!isTitleCollapsedNow) {
                             titleJobs.forEach((job) =>
                                 out.push({ type: 'job', job, nestLevel: 2 })
                             );
@@ -620,6 +812,7 @@ function App() {
     ]);
 
     const fetchJobs = async () => {
+        setLoading(true);
         axios
             .get('http://localhost:5000/api/jobs')
             .then((response) => {
@@ -636,6 +829,25 @@ function App() {
                 setError('Failed to fetch data.');
                 setLoading(false);
             });
+    };
+
+    const handleScrollToTop = () => {
+        if (!listRef.current || rows.length === 0) return;
+        if (typeof listRef.current.scrollToRow === 'function') {
+            listRef.current.scrollToRow({ index: 0, align: 'start' });
+        } else if (typeof listRef.current.scrollTo === 'function') {
+            listRef.current.scrollTo(0);
+        }
+    };
+
+    const handleScrollToBottom = () => {
+        if (!listRef.current || rows.length === 0) return;
+        const lastIndex = rows.length - 1;
+        if (typeof listRef.current.scrollToRow === 'function') {
+            listRef.current.scrollToRow({ index: lastIndex, align: 'end' });
+        } else if (typeof listRef.current.scrollTo === 'function') {
+            listRef.current.scrollTo(lastIndex * 160);
+        }
     };
 
     const getMsgIdColor = (msgId) => {
@@ -859,25 +1071,6 @@ function App() {
         }
     };
 
-    const handlePatchJob = async (jobId, updatedFields) => {
-        if (!jobId) return;
-
-        try {
-            const response = await axios.patch(`http://localhost:5000/api/jobs/${jobId}`, updatedFields);
-            const updatedJobFromServer = response.data.job;
-
-            setJobs((prevJobs) =>
-                prevJobs.map((job) => (job._id === jobId ? updatedJobFromServer : job))
-            );
-
-            if (selectedJob && selectedJob._id === jobId) {
-                setSelectedJob(updatedJobFromServer);
-            }
-        } catch (error) {
-            console.error('Error patching job listing:', error);
-        }
-    };
-
     const handleApplyJob = async (jobId) => {
         if (!jobId) return;
 
@@ -991,12 +1184,50 @@ function App() {
         localStorage.setItem('statusFilter', statusFilter);
     }, [statusFilter]);
 
+    // useEffect(() => {
+    //     fetchJobs();
+    // }, []);
+
     useEffect(() => {
-        fetchJobs();
+        let active = true;
+
+        const loadJobs = async () => {
+            setLoading(true);
+            try {
+                const response = await axios.get('http://localhost:5000/api/jobs');
+                if (!active) return;
+
+                setJobs(response.data);
+                setSelectedJob((prev) => (prev ? prev : response.data[0] || null));
+                setError(null);
+            } catch (err) {
+                if (!active) return;
+                console.error('Error fetching data:', err);
+                setError('Failed to fetch data.');
+            } finally {
+                if (active) setLoading(false);
+            }
+        };
+
+        loadJobs();
+
+        return () => {
+            active = false;
+        };
     }, []);
+
 
     if (loading) return <div className="p-8">🔄 Loading job listings...</div>;
     if (error) return <div className="p-8 text-red-800">❌ {error}</div>;
+
+    const toggleBtnClass = (active, disabled = false) => {
+        if (disabled) {
+            return 'text-[10px] px-2 py-0.5 rounded border border-gray-200 bg-gray-50 text-gray-400 cursor-not-allowed';
+        }
+        return active
+            ? 'text-[10px] px-2 py-0.5 rounded border border-blue-700 bg-blue-600 text-white font-semibold hover:bg-blue-700 cursor-pointer'
+            : 'text-[10px] px-2 py-0.5 rounded border border-gray-300 bg-gray-100 text-gray-800 hover:bg-gray-200 cursor-pointer';
+    };
 
     return (
         <div className="fixed inset-0 flex font-sans overflow-hidden overflow-x-hidden m-0 p-0">
@@ -1004,7 +1235,7 @@ function App() {
             <div className="w-[350px] shrink-0 border-r border-gray-200 bg-gray-400 overflow-y-auto max-h-screen relative flex flex-col">
                 <div className="flex flex-col gap-2 top-0 p-4 sticky bg-white z-10 shadow-md border-b border-gray-200">
                     {/* Tools bar */}
-                    <div className="flex justify-between items-center w-full box-border mb-2 px-2 py-1 bg-gray-600 border border-gray-300 shadow-md">
+                    <div className="flex justify-between items-center w-full box-border px-2 py-1 bg-gray-600 border border-gray-300 shadow-md">
                         <button
                             onClick={(e) => {
                                 e.stopPropagation();
@@ -1036,6 +1267,42 @@ function App() {
                         </button>
                     </div>
 
+                    {/* New bar underneath scan tools: Refresh, Bottom, Top */}
+                    <div className="flex justify-between items-center w-full box-border mb-2 px-2 py-1 bg-gray-500 border border-gray-300 rounded shadow-sm">
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                fetchJobs();
+                            }}
+                            className="border rounded cursor-pointer border-gray-300 text-[10px] px-2 py-0.5 bg-white text-gray-800 hover:bg-gray-100"
+                        >
+                            Refresh
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                handleScrollToBottom();
+                            }}
+                            className="border rounded cursor-pointer border-gray-300 text-[10px] px-2 py-0.5 bg-white text-gray-800 hover:bg-gray-100"
+                        >
+                            Bottom
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                handleScrollToTop();
+                            }}
+                            className="border rounded cursor-pointer border-gray-300 text-[10px] px-2 py-0.5 bg-white text-gray-800 hover:bg-gray-100"
+                        >
+                            Top
+                        </button>
+                    </div>
+
                     <h2
                         style={{ color: '#111827' }}
                         className="text-[#111] font-bold text-[14px] m-0 mb-2"
@@ -1046,6 +1313,17 @@ function App() {
                     <div>
                         {/* Grouping Toggle Options */}
                         <div className="flex flex-col gap-1.5 mt-2">
+                            <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={excludeAppliedBefore}
+                                onChange={(e) => setExcludeAppliedBefore(e.target.checked)}
+                            />
+                            <span>Exclude applied-before JDs</span>
+                            </label>
+
+                            <br />
+
                             <label className="text-xs text-gray-700 flex items-center gap-1.5 cursor-pointer">
                                 <input
                                     type="checkbox"
@@ -1073,6 +1351,8 @@ function App() {
                                 />
                                 <span>Group by Company → Job Title</span>
                             </label>
+
+                            
                         </div>
 
                         <div className="justify-start flex gap-2 mt-2">
@@ -1112,7 +1392,7 @@ function App() {
                             >
                                 <span>
                                     {locationFilter.length === 0
-                                        ? 'No locations selected'
+                                        ? `Locations (${uniqueLocations.length})`
                                         : locationFilter.length === uniqueLocations.length
                                         ? 'All Locations'
                                         : `Locations (${locationFilter.length})`}
@@ -1264,7 +1544,7 @@ function App() {
                             >
                                 <span>
                                     {platformFilter.length === 0
-                                        ? 'No platforms selected'
+                                        ? `Platforms (${uniquePlatforms.length})`
                                         : platformFilter.length === uniquePlatforms.length
                                         ? 'All Platforms'
                                         : `Platforms (${platformFilter.length})`}
@@ -1345,7 +1625,7 @@ function App() {
                             >
                                 <span>
                                     {companyFilter.length === 0
-                                        ? 'No companies selected'
+                                        ? `Companies (${uniqueCompanies.length})`
                                         : companyFilter.length === uniqueCompanies.length
                                         ? 'All Companies'
                                         : `Companies (${companyFilter.length})`}
@@ -1448,7 +1728,7 @@ function App() {
                         </div>
                     </div>
 
-                    {/* Floating Sort Controls */}
+                    {/* Sort Controls */}
                     <div className="flex items-center gap-4 text-xs pb-1">
                         <label htmlFor="sort-select" className="font-bold text-gray-600">
                             Sort by:
@@ -1470,8 +1750,45 @@ function App() {
                         </select>
                     </div>
 
-                    <div className="self-end">
-                        <button className="cursor-pointer" onClick={handleReset}>
+                    {/* Header Toggle Buttons + Reset */}
+                    <div className="flex items-center justify-between gap-2 w-full mt-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                            <button
+                                type="button"
+                                onClick={handleToggleAllHeaders}
+                                disabled={!groupByCompany && !groupByCompanyThenTitle}
+                                className={toggleBtnClass(
+                                    isAllCollapsed,
+                                    !groupByCompany && !groupByCompanyThenTitle
+                                )}
+                            >
+                                Toggle All
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleToggleCompanyHeaders}
+                                disabled={!groupByCompany && !groupByCompanyThenTitle}
+                                className={toggleBtnClass(
+                                    isCompanyCollapsed,
+                                    !groupByCompany && !groupByCompanyThenTitle
+                                )}
+                            >
+                                Toggle Company
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleToggleTitleHeaders}
+                                disabled={!groupByCompanyThenTitle}
+                                className={toggleBtnClass(
+                                    isTitleCollapsed,
+                                    !groupByCompanyThenTitle
+                                )}
+                            >
+                                Toggle Title
+                            </button>
+                        </div>
+
+                        <button className="cursor-pointer text-xs shrink-0" onClick={handleReset}>
                             Reset
                         </button>
                     </div>
@@ -1482,6 +1799,7 @@ function App() {
             <div className="w-[350px] shrink-0 border-r border-gray-200 bg-gray-400 overflow-y-auto max-h-screen relative flex flex-col">
                 <div className="w-[350px] shrink-0 border-r border-gray-200 bg-gray-400 h-screen flex flex-col">
                     <List
+                        listRef={listRef}
                         rowComponent={Row}
                         rowCount={rows.length}
                         rowHeight={rowHeight}

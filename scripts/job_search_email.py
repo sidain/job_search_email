@@ -1,6 +1,5 @@
 """
 job_listings_scanner.py
-...
 """
 
 import argparse
@@ -19,13 +18,13 @@ import threading
 import time
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
 import ollama
-import requests
 import pymongo
+import requests
 
 from bs4 import BeautifulSoup
 from google.auth.exceptions import RefreshError
@@ -38,13 +37,9 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from selenium import webdriver
-from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-
-
-
+from selenium.webdriver.support.ui import WebDriverWait
 
 
 # Get the absolute path of the directory where this script is located
@@ -58,16 +53,11 @@ print(f"Current working directory is now: {os.getcwd()}")
 # ==================== CONFIGURATION ====================
 SCOPES = [
     'https://www.googleapis.com/auth/gmail.modify',
-    'https://www.googleapis.com/auth/spreadsheets',
 ]
 
 SEARCHES_LABEL = '_ _ JOB SEARCH/a SEARCHES'
 PROCESSED_LABEL = '_ _ JOB SEARCH/IC'   # added on process; SEARCHES_LABEL is removed at the same time
 TWO_WEEKS_DAYS = 14   # only emails newer than this are considered
-
-SPREADSHEET_ID = '1EUFfZjv1Pb_3hueE15fJ7Eccze79gM4hOcK-0lQ0umk'
-SHEET_NAME = 'Job Listings'
-RANGE_NAME = f'{SHEET_NAME}!A:M'
 
 
 # Compute absolute roots based on this file's location (/app/scripts/job_search_email.py)
@@ -120,8 +110,8 @@ OLLAMA_MODEL = 'qwen2.5:14b-instruct'
 OLLAMA_TEMPERATURE = 0.1
 
 # --- Enrichment (visiting each job URL) ---
-FETCH_WORKERS = 8          
-CLASSIFY_WORKERS = 2       
+FETCH_WORKERS = 8
+CLASSIFY_WORKERS = 2
 REQUEST_TIMEOUT = 12
 MAX_PAGE_TEXT_CHARS = 4000
 
@@ -159,14 +149,8 @@ PLATFORM_DOMAINS = {
 
 GENERIC_COMPANY_KEYWORDS = [
     'reputable company',
-    # 'confidential company',
-    # 'confidential',
-    # 'stealth startup',
-    # 'stealth mode',
-    # 'undisclosed',
-    # 'leading company',
-    # 'private company',
 ]
+
 
 def is_generic_company(company: str) -> bool:
     clean = (company or "").strip().lower()
@@ -184,6 +168,7 @@ STAFFING_AGENCY_KEYWORDS = [
     'sparks group', 'brooksource', 'improving', 'trigyn', 'systemone', 'system one',
     'consult solutions', 'sirius', 'motion recruitment partners', 'contract staffing',
 ]
+
 
 def is_staffing_agency(company: str) -> bool:
     clean = (company or "").strip().lower()
@@ -328,7 +313,7 @@ def archive_old_logs():
             target_dir.mkdir(parents=True, exist_ok=True)
             shutil.move(str(f), str(target_dir / filename))
         except Exception:
-            pass  # best-effort; a stuck file shouldn't block execution
+            pass
 
 
 def setup_logging():
@@ -367,8 +352,8 @@ def write_summary_log(stats: dict):
         "-" * 40,
         f"Digest emails scanned:     {stats.get('emails_scanned', 0)}",
         f"Job postings extracted:    {stats.get('jobs_extracted', 0)}",
-        f"New rows added to Sheet:   {stats.get('rows_appended', 0)}",
-        f"Existing rows updated:     {stats.get('rows_updated', 0)}",
+        f"Jobs upserted to MongoDB:  {stats.get('mongo_upserted', 0)}",
+        f"CSV rows written:          {stats.get('csv_rows_written', 0)}",
         f"URLs enriched:             {stats.get('urls_enriched', 0)}",
         f"Enrichment failures:       {stats.get('enrich_failures', 0)}",
         f"Duration:                  {format_duration(stats.get('duration_secs', 0))}",
@@ -433,10 +418,13 @@ def _env(key: str, default: str = "") -> str:
     return DOTENV_VALUES.get(key, default).strip()
 
 
+# ==================== MONGODB ====================
+
 MONGO_URI = _env("MONGO_URI", "mongodb://localhost:27017")
 MONGO_DB_NAME = _env("MONGO_DB_NAME", "job_listings_scanner")
 MONGO_COLLECTION_NAME = _env("MONGO_COLLECTION_NAME", "job_listings")
 MONGO_ENABLED = _env("MONGO_ENABLED", "true").lower() not in ("false", "0", "no")
+
 
 def get_mongo_collection(logger):
     if not MONGO_ENABLED:
@@ -449,7 +437,7 @@ def get_mongo_collection(logger):
         db = client[MONGO_DB_NAME]
         collection = db[MONGO_COLLECTION_NAME]
         collection.create_index(
-            [("title", 1), ("company", 1), ("message_id", 1)], 
+            [("title", 1), ("company", 1), ("message_id", 1)],
             unique=True
         )
         return collection
@@ -468,7 +456,7 @@ def save_jobs_to_mongo(jobs, collection, logger):
         doc = {
             "title": j.get("title", ""),
             "company": j.get("company", ""),
-            "location": j.get("location", ""),  
+            "location": j.get("location", ""),
             "comp": j.get("comp", ""),
             "platform": j.get("platform", ""),
             "url": j.get("url", ""),
@@ -479,19 +467,19 @@ def save_jobs_to_mongo(jobs, collection, logger):
             "is_staffing_agency": j.get("staffing_agency", ""),
             "us_eligible": j.get("us_eligible", ""),
             "deleted": j.get("deleted", False),
-            "last_updated": datetime.utcnow(),
-            }
+            "last_updated": datetime.now(timezone.utc),
+        }
 
         filter_query = {
             "title": doc["title"],
             "company": doc["company"],
-            "message_id": doc["message_id"]
+            "message_id": doc["message_id"],
         }
 
         try:
             collection.update_one(filter_query, {"$set": doc}, upsert=True)
             inserted_or_updated += 1
-            logger.info(f"Updated job {doc['title']} at {doc['company']} in MongoDB.")
+            logger.debug(f"Upserted job {doc['title']} at {doc['company']} in MongoDB.")
         except Exception as e:
             logger.error(f"Failed to upsert job {doc['title']} at {doc['company']} in MongoDB: {e}")
 
@@ -505,7 +493,7 @@ def _save_gmail_creds(creds, logger):
     payload = creds.to_json()
     try:
         os.makedirs(os.path.dirname(TOKEN_PATH) or ".", exist_ok=True)
-        with open(TOKEN_PATH, 'w') as token_file:
+        with open(TOKEN_PATH, 'w', encoding='utf-8') as token_file:
             token_file.write(payload)
     except OSError as e:
         logger.error(f"Could not write {TOKEN_PATH}: {e}")
@@ -520,7 +508,6 @@ def _load_or_create_gmail_creds(logger) -> Credentials:
     creds = None
     source = "none"
 
-    # token.json is kept current on every save, so it takes priority.
     if os.path.exists(TOKEN_PATH):
         try:
             creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
@@ -529,7 +516,6 @@ def _load_or_create_gmail_creds(logger) -> Credentials:
             logger.warning(f"Could not read {TOKEN_PATH} ({e}); trying GMAIL_TOKEN_JSON.")
             creds = None
 
-    # Fallback: env var / .env (e.g. when token.json isn't available).
     if not creds:
         token_json = _env("GMAIL_TOKEN_JSON")
         if token_json:
@@ -560,11 +546,9 @@ def _load_or_create_gmail_creds(logger) -> Credentials:
     return creds
 
 
-def get_google_services(logger):
+def get_gmail_service(logger):
     creds = _load_or_create_gmail_creds(logger)
-    gmail_service = build('gmail', 'v1', credentials=creds)
-    sheets_service = build('sheets', 'v4', credentials=creds)
-    return gmail_service, sheets_service
+    return build('gmail', 'v1', credentials=creds)
 
 
 # ==================== RESILIENT HTTP SESSION ====================
@@ -572,9 +556,9 @@ def get_google_services(logger):
 def create_resilient_session() -> requests.Session:
     session = requests.Session()
     retries = Retry(total=2, backoff_factor=0.5, status_forcelist=[500, 502, 503, 504],
-                     raise_on_status=False)
+                    raise_on_status=False)
     adapter = HTTPAdapter(max_retries=retries, pool_connections=FETCH_WORKERS * 2,
-                           pool_maxsize=FETCH_WORKERS * 2)
+                          pool_maxsize=FETCH_WORKERS * 2)
     session.mount("http://", adapter)
     session.mount("https://", adapter)
     return session
@@ -583,7 +567,7 @@ def create_resilient_session() -> requests.Session:
 # ==================== GMAIL HELPERS ====================
 
 NETWORK_RETRYABLE_EXCEPTIONS = (ConnectionError, TimeoutError, socket.error, ssl.SSLError,
-                                 http_client.HTTPException)
+                                http_client.HTTPException)
 
 
 def execute_with_backoff(request, logger, max_retries=5, what=""):
@@ -630,8 +614,8 @@ def _is_retryable_http_error(exc):
 
 
 def batch_fetch_messages(gmail_service, message_briefs, logger, batch_size=20,
-                          inter_chunk_delay=0.5, max_retry_rounds=5, msg_format='full',
-                          metadata_headers=None):
+                         inter_chunk_delay=0.5, max_retry_rounds=5, msg_format='full',
+                         metadata_headers=None):
     fetched = {}
     pending = list(message_briefs)
 
@@ -750,7 +734,7 @@ def guess_platform_from_email(from_header, subject=""):
     if display_match:
         display_name = display_match.group(1).strip()
         display_name = re.sub(r'\s*[-|:]?\s*(job\s*alerts?|notifications?|alerts?|digest|jobs?)\s*$',
-                               '', display_name, flags=re.IGNORECASE).strip()
+                              '', display_name, flags=re.IGNORECASE).strip()
         if display_name:
             return display_name
 
@@ -886,7 +870,7 @@ def extract_jobs_from_email(client, email_text, logger, link_map=None, email_lab
                          f"({len(raw)} chars back); raw response started with: {raw[:200]!r}")
             retry_prompt = chunk + "\n\nReminder: respond with ONLY the JSON array. No other text."
             raw_retry = call_ollama(client, EXTRACTION_SYSTEM_PROMPT, retry_prompt, logger,
-                                     note=f"{note} retry", schema=JOB_ARRAY_SCHEMA)
+                                    note=f"{note} retry", schema=JOB_ARRAY_SCHEMA)
             parsed = safe_json_parse(raw_retry)
 
         if isinstance(parsed, list):
@@ -959,7 +943,7 @@ def stage1_resolve_and_fetch(job, session, logger):
         _throttle_domain(url, logger)
 
         resp = session.get(url, headers=DEFAULT_HEADERS, timeout=REQUEST_TIMEOUT, allow_redirects=True)
-        job['url'] = resp.url  
+        job['url'] = resp.url
 
         if resp.status_code >= 400:
             job['_page_text'] = None
@@ -976,6 +960,7 @@ def stage1_resolve_and_fetch(job, session, logger):
         logger.warning(f"Enrichment fetch failed for {url}: {e}")
     return job
 
+
 def stage2_llm_fill(job, client, logger):
     page_text = job.pop('_page_text', None)
     if page_text and (not job.get('location') or not job.get('comp')):
@@ -987,7 +972,7 @@ def stage2_llm_fill(job, client, logger):
             f"Page text:\n{page_text}"
         )
         raw = call_ollama(client, ENRICH_SYSTEM_PROMPT, user_prompt, logger,
-                           note=f"(enrich '{job.get('title', '')[:40]}')", schema=ENRICH_OBJECT_SCHEMA)
+                          note=f"(enrich '{job.get('title', '')[:40]}')", schema=ENRICH_OBJECT_SCHEMA)
         parsed = safe_json_parse(raw)
         if isinstance(parsed, dict):
             new_loc = str(parsed.get('location', '')).strip()
@@ -1007,9 +992,6 @@ def stage2_llm_fill(job, client, logger):
     return job
 
 
-
-
-
 CHROME_OPTIONS = [
     "--headless",
     "--no-sandbox",
@@ -1019,25 +1001,10 @@ CHROME_OPTIONS = [
 ]
 
 
-
-# def setup_selenium_driver():
-#     chromedriver_path = PROJECT_ROOT / "chromedriver" / "chromedriver-win64" / "chromedriver.exe"
-    
-#     service = Service(str(chromedriver_path))
-#     options = webdriver.ChromeOptions()
-#     for opt in CHROME_OPTIONS:
-#         options.add_argument(opt)
-    
-#     driver = webdriver.Chrome(service=service, options=options)
-#     return driver
-
 def setup_selenium_driver():
     options = webdriver.ChromeOptions()
-    # Add any options you need (e.g., headless, disable-gpu)
     for opt in CHROME_OPTIONS:
         options.add_argument(opt)
-    
-    # Selenium Manager handles the driver automatically!
     driver = webdriver.Chrome(options=options)
     return driver
 
@@ -1049,39 +1016,31 @@ def enrich_job(job, logger):
         job['notes'] = "No URL to enrich"
         return job
 
+    driver = None
     try:
-        # Initialize Selenium driver (reuse across jobs for efficiency)
         driver = setup_selenium_driver()
-        
         logger.info(f"Loading page with Selenium: {url}")
         driver.get(url)
 
-        # Wait for dynamic content to load
         WebDriverWait(driver, 15).until(
             EC.presence_of_element_located((By.TAG_NAME, "body"))
         )
-
-        # Optional: Scroll down to trigger lazy loading (if needed)
         driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-        
-        # Wait a bit more for any additional content
         time.sleep(3)
 
-        # Extract cleaned text after removing unwanted elements
         soup = BeautifulSoup(driver.page_source, "html.parser")
         for tag in soup(["script", "style", "nav", "footer", "header"]):
             tag.decompose()
 
         job['_page_text'] = soup.get_text(separator=" ", strip=True)[:MAX_PAGE_TEXT_CHARS]
         job['notes'] = ""
-
     except Exception as e:
         logger.warning(f"Selenium enrichment failed for {url}: {e}")
         job['_page_text'] = None
         job['notes'] = f"Fetch with Selenium failed: {e}"
-
     finally:
-        driver.quit()  # Always close the browser
+        if driver is not None:
+            driver.quit()
 
     return job
 
@@ -1098,70 +1057,11 @@ def enrich_all_jobs(jobs, logger, stats):
 
     stats['urls_enriched'] = sum(1 for j in enriched if j.get('url'))
     stats['enrich_failures'] = sum(1 for j in enriched if j.get('notes', '').startswith('Fetch failed')
-                                    or 'HTTP' in j.get('notes', ''))
+                                   or 'HTTP' in j.get('notes', ''))
     return enriched
 
 
-# ==================== SHEETS + CSV ====================
-
-def ensure_sheet_tab_exists(sheets_service, logger):
-    meta = execute_with_backoff(
-        sheets_service.spreadsheets().get(spreadsheetId=SPREADSHEET_ID), logger, what="spreadsheets.get"
-    )
-    existing_titles = {s['properties']['title'] for s in meta.get('sheets', [])}
-    if SHEET_NAME in existing_titles:
-        return
-    execute_with_backoff(
-        sheets_service.spreadsheets().batchUpdate(
-            spreadsheetId=SPREADSHEET_ID,
-            body={'requests': [{'addSheet': {'properties': {'title': SHEET_NAME}}}]}
-        ),
-        logger, what="spreadsheets.batchUpdate (addSheet)"
-    )
-    execute_with_backoff(
-        sheets_service.spreadsheets().values().update(
-            spreadsheetId=SPREADSHEET_ID,
-            range=f'{SHEET_NAME}!A1',
-            valueInputOption='RAW',
-            body={'values': [CSV_HEADERS]}
-        ),
-        logger, what="sheets values.update (header row)"
-    )
-    logger.info(f"Created new '{SHEET_NAME}' tab with header row.")
-
-
-def get_existing_sheet_data(sheets_service, logger):
-    request = sheets_service.spreadsheets().values().get(spreadsheetId=SPREADSHEET_ID, range=RANGE_NAME)
-    result = execute_with_backoff(request, logger, what="sheets values.get")
-    rows = result.get('values', [])
-    return rows[1:] if rows and rows[0] and rows[0][0] == "Date" else rows
-
-
-def plan_row_action(existing_rows, rows_to_append, row, company, title, is_staffing, logger):
-    if is_staffing:
-        return 'append', None, "staffing agency -- dedup skipped"
-
-    clean_company = company.strip().lower()
-    clean_title = title.strip().lower()
-
-    if clean_company not in ("needs review", ""):
-        for idx, existing in enumerate(existing_rows):
-            if len(existing) >= 3:
-                row_title = existing[1].strip().lower()
-                row_company = existing[2].strip().lower()
-                if (clean_company in row_company or row_company in clean_company) and \
-                   (clean_title in row_title or row_title in clean_title):
-                    return 'skip', idx + 2, "fuzzy match (already on sheet)"
-
-        for existing in rows_to_append:
-            row_title = existing[1].strip().lower()
-            row_company = existing[2].strip().lower()
-            if (clean_company in row_company or row_company in clean_company) and \
-               (clean_title in row_title or row_title in clean_title):
-                return 'skip', None, "fuzzy match (queued this run)"
-
-    return 'append', None, None
-
+# ==================== CSV ====================
 
 def write_run_csv(rows, logger):
     if not rows:
@@ -1244,7 +1144,7 @@ def export_processed_emails_csv(gmail_service, logger):
 
     logger.info(f"Found {len(briefs)} processed email(s); fetching headers...")
     fetched = batch_fetch_messages(gmail_service, briefs, logger, msg_format='metadata',
-                                    metadata_headers=['Date', 'Subject', 'From'])
+                                   metadata_headers=['Date', 'Subject', 'From'])
 
     rows = []
     for brief in briefs:
@@ -1298,43 +1198,12 @@ def archive_existing_processed(gmail_service, logger):
             archived += len(chunk)
         except Exception as e:
             logger.error(f"Archive batch {start + 1}-{start + len(chunk)} failed even after retries "
-                        f"({type(e).__name__}: {e}). {archived} email(s) archived so far; "
-                        f"re-run --archive-existing-processed to pick up the rest.")
+                         f"({type(e).__name__}: {e}). {archived} email(s) archived so far; "
+                         f"re-run --archive-existing-processed to pick up the rest.")
             break
 
     logger.info(f"Archived + marked read: {archived}/{len(ids)} email(s).")
     print(f"Archived + marked read: {archived}/{len(ids)} email(s).")
-
-
-SHEET_APPEND_BATCH_SIZE = 200
-
-
-def flush_sheet_writes(sheets_service, rows_to_append, logger, add_separator=False):
-    if not rows_to_append:
-        return
-
-    total = len(rows_to_append)
-    written = 0
-    for i, start in enumerate(range(0, total, SHEET_APPEND_BATCH_SIZE)):
-        batch = rows_to_append[start:start + SHEET_APPEND_BATCH_SIZE]
-        payload = ([[''] * len(CSV_HEADERS)] + batch) if (i == 0 and add_separator) else batch
-        request = sheets_service.spreadsheets().values().append(
-            spreadsheetId=SPREADSHEET_ID,
-            range=RANGE_NAME,
-            valueInputOption='USER_ENTERED',
-            body={'values': payload}
-        )
-        try:
-            execute_with_backoff(request, logger, what=f"sheets append (rows {start + 1}-{start + len(batch)}/{total})")
-            written += len(batch)
-        except Exception as e:
-            logger.error(f"Sheets append failed for rows {start + 1}-{start + len(batch)} of {total} "
-                        f"even after retries ({e}). {written} row(s) made it to the sheet before this; "
-                        f"the rest are safe in the local run CSV and can be pasted in manually if needed.")
-            raise
-
-    logger.info(f"Appended {written} new row(s) to '{SHEET_NAME}'"
-                f"{' (with a separator row before them)' if add_separator else ''}.")
 
 
 # ==================== PER-EMAIL WORKER ====================
@@ -1379,34 +1248,38 @@ def process_one_email(brief, fetched, logger):
 # ==================== MAIN ====================
 
 def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed=False,
-    archive_existing=False):
+         archive_existing=False):
     start_time = time.time()
     archive_old_logs()
     logger = setup_logging()
 
     if export_processed:
         logger.info("Job listings scanner starting... (--export-processed-emails)")
-        gmail_service, _ = get_google_services(logger)
+        gmail_service = get_gmail_service(logger)
         export_processed_emails_csv(gmail_service, logger)
         return
 
     if archive_existing:
         logger.info("Job listings scanner starting... (--archive-existing-processed)")
-        gmail_service, _ = get_google_services(logger)
+        gmail_service = get_gmail_service(logger)
         archive_existing_processed(gmail_service, logger)
         return
 
     logger.info(f"Job listings scanner starting... "
                 f"(dry_run={dry_run}, no_enrich={no_enrich}, reprocess_recent={reprocess_recent})")
 
-    stats = {'emails_scanned': 0, 'jobs_extracted': 0, 'rows_appended': 0,
-              'rows_updated': 0, 'urls_enriched': 0, 'enrich_failures': 0}
+    stats = {
+        'emails_scanned': 0,
+        'jobs_extracted': 0,
+        'mongo_upserted': 0,
+        'csv_rows_written': 0,
+        'urls_enriched': 0,
+        'enrich_failures': 0,
+    }
 
-    gmail_service, sheets_service = get_google_services(logger)
-    ensure_sheet_tab_exists(sheets_service, logger)
+    gmail_service = get_gmail_service(logger)
     processed_label_id = get_or_create_label_id(gmail_service, PROCESSED_LABEL, logger)
     searches_label_id = get_or_create_label_id(gmail_service, SEARCHES_LABEL, logger)
-    existing_rows = get_existing_sheet_data(sheets_service, logger)
 
     if reprocess_recent:
         cutoff_date = (datetime.now() - timedelta(days=reprocess_recent)).strftime('%Y/%m/%d')
@@ -1428,7 +1301,7 @@ def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed
     logger.info(f"Found {len(briefs)} digest email(s) to {'re-' if reprocess_recent else ''}process "
                 f"(newer than {cutoff_date}).")
     if len(briefs) > 50:
-        est_secs = len(briefs) * 25  
+        est_secs = len(briefs) * 25
         logger.info(f"That's a large batch -- rough estimate {format_duration(est_secs)}, "
                     f"could run longer depending on digest size. Progress logs every "
                     f"{PROGRESS_LOG_EVERY_N} email(s) or {PROGRESS_LOG_EVERY_SECS}s below.")
@@ -1438,7 +1311,7 @@ def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed
     processed_ids = []
     completed = 0
     last_progress_log = time.time()
-    run_platform_counts = {}  
+    run_platform_counts = {}
     with ThreadPoolExecutor(max_workers=CLASSIFY_WORKERS) as ex:
         futures = {ex.submit(process_one_email, brief, fetched, logger): brief for brief in briefs}
         for fut in as_completed(futures):
@@ -1463,7 +1336,7 @@ def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed
                 last_progress_log = now
 
     stats['jobs_extracted'] = len(all_jobs)
-    sheet_write_failed = False
+    mongo_write_failed = False
 
     if not all_jobs:
         logger.info("No individual job postings were extracted from any email.")
@@ -1478,7 +1351,7 @@ def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed
         for j in all_jobs:
             status = "Needs Review" if (not j.get('location') or not j.get('comp')) else "OK"
             staffing = is_staffing_agency(j['company'])
-            generic_co = is_generic_company(j['company']) # 👈 Check for generic phrase
+            generic_co = is_generic_company(j['company'])
             us_eligible, eligibility_reason = classify_us_eligibility(j['location'], j['comp'])
 
             j['staffing_agency'] = "Yes" if staffing else "No"
@@ -1486,43 +1359,33 @@ def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed
             j['deleted'] = True if generic_co else False
 
             notes = j.get('notes', '')
-
             if eligibility_reason:
                 notes = f"{notes}; {eligibility_reason}" if notes else eligibility_reason
+
             row = [j['date'], j['title'], j['company'], j['location'], j['comp'], j['platform'],
                    j['url'], j['message_id'], j['gmail_link'], notes, status,
                    "Yes" if staffing else "No", us_eligible]
+            rows_to_append.append(row)
 
-            action, _, method = plan_row_action(existing_rows, rows_to_append, row, j['company'],
-                                                 j['title'], staffing, logger)
-            if action == 'append':
-                rows_to_append.append(row)
-                stats['rows_appended'] += 1
-            else:
-                logger.debug(f"Skipping duplicate: {j['company']} - {j['title']} ({method})")
-
+        stats['csv_rows_written'] = len(rows_to_append)
         write_run_csv(rows_to_append, logger)
 
         if dry_run:
-            logger.info("--dry-run: not writing to Sheets, CSV written for review above.")
-            print(f"\n{len(rows_to_append)} job(s) would be written to Sheets:")
+            logger.info("--dry-run: not writing to MongoDB or modifying Gmail labels; CSV written for review above.")
+            print(f"\n{len(rows_to_append)} job(s) extracted:")
             for row in rows_to_append:
                 agency_tag = " [AGENCY]" if row[11] == "Yes" else ""
                 eligibility_tag = " [NON-US]" if row[12] == "No" else ""
                 print(f"  [{row[10]}]{agency_tag}{eligibility_tag} {row[2]} -- {row[1]} ({row[3]}, {row[4] or 'comp n/a'}) [{row[5]}] {row[6]}")
         else:
-            try:
-                mongo_collection = get_mongo_collection(logger)
-                save_jobs_to_mongo(all_jobs, mongo_collection, logger)
+            mongo_collection = get_mongo_collection(logger)
+            if MONGO_ENABLED and mongo_collection is None:
+                mongo_write_failed = True
+                logger.error("Continuing without marking this run's emails as processed because MongoDB connection failed.")
+            else:
+                stats['mongo_upserted'] = save_jobs_to_mongo(all_jobs, mongo_collection, logger)
 
-                flush_sheet_writes(sheets_service, rows_to_append, logger, add_separator=bool(existing_rows))
-            except Exception as e:
-                sheet_write_failed = True
-                logger.error(f"Continuing without marking this run's emails as processed, "
-                            f"since the Sheets write didn't fully succeed ({type(e).__name__}). "
-                            f"Re-run normally and they'll be picked up again.")
-
-    if processed_ids and not dry_run and not sheet_write_failed:
+    if processed_ids and not dry_run and not mongo_write_failed:
         try:
             request = gmail_service.users().messages().batchModify(
                 userId='me',
@@ -1533,18 +1396,18 @@ def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed
             logger.info(f"Marked {len(processed_ids)} email(s) as processed "
                         f"(added IC, removed '{SEARCHES_LABEL}', archived + marked read).")
         except Exception as e:
-            logger.error(f"Couldn't mark emails as processed after Sheets write succeeded "
-                        f"({type(e).__name__}: {e}). Not fatal -- they'll just get "
-                        f"re-scanned (and safely de-duped) next run.")
+            logger.error(f"Couldn't mark emails as processed after MongoDB write succeeded "
+                         f"({type(e).__name__}: {e}). Not fatal -- they'll just get "
+                         f"re-scanned next run.")
     elif processed_ids and dry_run:
         logger.info(f"--dry-run: would have marked {len(processed_ids)} email(s) as processed "
                     f"(IC added, '{SEARCHES_LABEL}' removed).")
-    elif processed_ids and sheet_write_failed:
-        logger.info(f"Not marking {len(processed_ids)} email(s) as processed -- Sheets write "
-                    f"didn't fully succeed this run, so they're left for next time.")
+    elif processed_ids and mongo_write_failed:
+        logger.info(f"Not marking {len(processed_ids)} email(s) as processed -- MongoDB "
+                    f"was unavailable this run, so they're left for next time.")
 
     if run_platform_counts and not dry_run:
-        merged_stats = update_platform_stats(run_platform_counts, logger)
+        update_platform_stats(run_platform_counts, logger)
         zero_yield_now = [p for p, c in run_platform_counts.items() if c['emails'] > 0 and c['jobs'] == 0]
         if zero_yield_now:
             logger.info(f"Zero jobs extracted this run from: {', '.join(sorted(zero_yield_now))} "
@@ -1553,29 +1416,29 @@ def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed
     stats['duration_secs'] = time.time() - start_time
     write_summary_log(stats)
     logger.info(f"Done in {format_duration(stats['duration_secs'])}. "
-                f"{stats['jobs_extracted']} job(s) extracted, {stats['rows_appended']} new row(s) written.")
+                f"{stats['jobs_extracted']} job(s) extracted, {stats['mongo_upserted']} upserted to MongoDB.")
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Scan job-alert digest emails and extract individual postings.")
     parser.add_argument('--dry-run', action='store_true',
-                         help="Extract and enrich, print/write CSV for review, but don't touch Gmail labels or Sheets.")
+                        help="Extract and enrich, print/write CSV for review, but don't touch Gmail labels or MongoDB.")
     parser.add_argument('--no-enrich', action='store_true',
-                         help="Skip visiting job URLs -- faster, useful for testing the extraction prompt alone.")
+                        help="Skip visiting job URLs -- faster, useful for testing the extraction prompt alone.")
     parser.add_argument('--reprocess-recent', type=int, default=None, metavar='N',
-                         help="One-time cleanup pass: re-scan emails already marked IC from the last N days "
-                              "(e.g. after a bug fix). Ignores the normal 'already processed' skip.")
+                        help="One-time cleanup pass: re-scan emails already marked IC from the last N days "
+                             "(e.g. after a bug fix). Ignores the normal 'already processed' skip.")
     parser.add_argument('--export-processed-emails', action='store_true',
-                         help="Write a local CSV listing every email ever marked processed (IC label), "
-                              "all-time. Doesn't touch Sheets/Gmail labels -- just a local report, then exits.")
+                        help="Write a local CSV listing every email ever marked processed (IC label), "
+                             "all-time. Doesn't touch MongoDB/Gmail labels -- just a local report, then exits.")
     parser.add_argument('--archive-existing-processed', action='store_true',
-                         help="One-off cleanup: archive + mark-read every IC-labeled email still sitting "
-                              "in the inbox from before this behavior was added to normal runs. No "
-                              "extraction, no Sheets writes -- just label cleanup, then exits.")
+                        help="One-off cleanup: archive + mark-read every IC-labeled email still sitting "
+                             "in the inbox from before this behavior was added to normal runs. No "
+                             "extraction, no MongoDB writes -- just label cleanup, then exits.")
     parser.add_argument('--platform-report', action='store_true',
-                         help="Print the all-time per-source yield (emails seen vs. jobs extracted) from "
-                              "data/platform_stats.json, worst-yield first. Purely local, no Gmail/Sheets "
-                              "auth needed, then exits.")
+                        help="Print the all-time per-source yield (emails seen vs. jobs extracted) from "
+                             "data/platform_stats.json, worst-yield first. Purely local, no Gmail "
+                             "auth needed, then exits.")
     args = parser.parse_args()
 
     if args.platform_report:

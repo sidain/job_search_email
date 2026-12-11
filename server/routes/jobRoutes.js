@@ -615,6 +615,7 @@ router.delete('/:id', async (req, res) => {
             {
                 company: { $regex: new RegExp(`^${decodedCompany}$`, 'i') },
                 title: { $regex: new RegExp(`^${decodedTitle}$`, 'i') },
+                status: { $ne: 'Applied' },
             },
             { deleted: true }
         );
