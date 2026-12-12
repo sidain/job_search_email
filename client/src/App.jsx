@@ -19,6 +19,8 @@ function Row({
     getDateGradationColor,
     getPlatformColor,
     duplicateCounts,
+    appliedCompaniesSet,
+    appliedRolesSet,
 }) {
     const row = rows[index];
     if (!row) return null;
@@ -31,11 +33,8 @@ function Row({
                     className="bg-gray-200 px-3 py-1.5 rounded text-[11px] font-bold text-gray-700 flex justify-between items-center cursor-pointer hover:bg-gray-300 transition-colors duration-200"
                     title={row.groupKey}
                 >
-                    <span className="truncate pr-2 flex items-center gap-1.5">
-                        <span>{row.isCollapsed ? '▶' : '▼'}</span>
-                        <span>
-                            {row.isTitleCompanyHeader ? '💼' : '🏢'} {row.groupKey}
-                        </span>
+                    <span className="truncate pr-2 flex items-center gap-1.5 min-w-0">
+                        <span className="shrink-0">{row.isCollapsed ? '▶' : '▼'}</span>
                         {row.hasAppliedRole && (
                             <span
                                 className="text-[9px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded shrink-0"
@@ -52,6 +51,9 @@ function Row({
                                 AB-Co ⚠️
                             </span>
                         )}
+                        <span className="truncate">
+                            {row.isTitleCompanyHeader ? '💼' : '🏢'} {row.groupKey}
+                        </span>
                     </span>
                     <span className="bg-white text-gray-600 rounded-full px-2 py-0.5 text-[10px] shadow-sm shrink-0">
                         {row.count} {row.count === 1 ? 'job' : 'jobs'}
@@ -69,9 +71,8 @@ function Row({
                     className="bg-gray-200 px-3 py-1.5 rounded text-[11px] font-bold text-gray-800 flex justify-between items-center cursor-pointer hover:bg-gray-300 transition-colors duration-200"
                     title={row.label}
                 >
-                    <span className="truncate pr-2 flex items-center gap-1.5">
-                        <span>{row.isCollapsed ? '▶' : '▼'}</span>
-                        <span>🏢 {row.label}</span>
+                    <span className="truncate pr-2 flex items-center gap-1.5 min-w-0">
+                        <span className="shrink-0">{row.isCollapsed ? '▶' : '▼'}</span>
                         {row.hasAppliedCompany && (
                             <span
                                 className="text-[9px] font-medium bg-orange-50 text-orange-700 border border-orange-200 px-1.5 py-0.5 rounded shrink-0"
@@ -80,6 +81,7 @@ function Row({
                                 AB-Co ⚠️
                             </span>
                         )}
+                        <span className="truncate">🏢 {row.label}</span>
                     </span>
                     <span className="bg-white text-gray-700 rounded-full px-2 py-0.5 text-[10px] shadow-sm shrink-0">
                         {row.count} {row.count === 1 ? 'job' : 'jobs'}
@@ -90,20 +92,36 @@ function Row({
     }
 
     if (row.type === 'title-header') {
+        const headerBgColor = row.allOlderThanTwoWeeks
+            ? getDateGradationColor(row.newestJobDate)
+            : null;
+        const isDarkHeaderBg =
+            headerBgColor && headerBgColor !== 'transparent' && headerBgColor !== '#ffcc00';
+
         return (
             <div style={style} className="pl-7 pr-4 pt-2 pb-1">
                 <div
                     onClick={() => toggleCompanyCollapse(row.groupKey, true)}
+                    style={
+                        headerBgColor
+                            ? {
+                                  backgroundColor: headerBgColor,
+                                  borderColor: headerBgColor,
+                                  color: isDarkHeaderBg ? '#ffffff' : '#111827',
+                              }
+                            : undefined
+                    }
                     className={`border px-2.5 py-1 rounded text-[11px] font-semibold flex justify-between items-center cursor-pointer transition-colors duration-200 ${
-                        row.isCollapsed
+                        headerBgColor
+                            ? 'hover:opacity-90'
+                            : row.isCollapsed
                             ? 'bg-amber-100 border-amber-300 text-amber-900 hover:bg-amber-200'
                             : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
                     }`}
                     title={row.label}
                 >
-                    <span className="truncate pr-2 flex items-center gap-1.5">
-                        <span>{row.isCollapsed ? '▶' : '▼'}</span>
-                        <span>💼 {row.label}</span>
+                    <span className="truncate pr-2 flex items-center gap-1.5 min-w-0">
+                        <span className="shrink-0">{row.isCollapsed ? '▶' : '▼'}</span>
                         {row.hasAppliedRole && (
                             <span
                                 className="text-[9px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded shrink-0"
@@ -112,6 +130,7 @@ function Row({
                                 AB-Role ⚠️
                             </span>
                         )}
+                        <span className="truncate">💼 {row.label}</span>
                     </span>
                     <span className="bg-white text-slate-600 rounded-full px-2 py-0.5 text-[10px] border border-slate-200 shrink-0">
                         {row.count}
@@ -121,7 +140,17 @@ function Row({
         );
     }
 
-    const key = `${(row.job.title || '').trim().toLowerCase()}|||${(row.job.company || '').trim().toLowerCase()}`;
+    const normTitle = (row.job.title || '').trim().toLowerCase();
+    const normCompany = (row.job.company || '').trim().toLowerCase();
+    const key = `${normTitle}|||${normCompany}`;
+    const hasAppliedCompany =
+        row.job.status !== 'Applied' &&
+        (Boolean(row.job.appliedCompanyBefore ?? row.job.appliedBefore) ||
+            (Boolean(normCompany) && Boolean(appliedCompaniesSet?.has(normCompany))));
+    const hasAppliedRole =
+        row.job.status !== 'Applied' &&
+        (Boolean(row.job.appliedRoleBefore) ||
+            (Boolean(normTitle && normCompany) && Boolean(appliedRolesSet?.has(key))));
     const indentClass =
         row.nestLevel === 2 ? 'pl-10' : row.nestLevel === 1 || row.grouped ? 'pl-6' : '';
 
@@ -138,6 +167,8 @@ function Row({
                 getDateGradationColor={getDateGradationColor}
                 getPlatformColor={getPlatformColor}
                 duplicateCount={duplicateCounts?.get(key) ?? row.job.duplicateCount ?? 1}
+                hasAppliedCompany={hasAppliedCompany}
+                hasAppliedRole={hasAppliedRole}
             />
         </div>
     );
@@ -319,11 +350,30 @@ function App() {
         }
     });
 
+    const [excludeLocations, setExcludeLocations] = useState(() => {
+        try {
+            return JSON.parse(localStorage.getItem('excludeLocations')) || [];
+        } catch {
+            return [];
+        }
+    });
+
+    const [isExcludedLocationsOpen, setIsExcludedLocationsOpen] = useState(false);
+
     const uniqueCompanies = React.useMemo(() => {
         return [...new Set(jobs.map((job) => job.company).filter(Boolean))].sort();
     }, [jobs]);
 
     const [isCompanyDropdownOpen, setIsCompanyDropdownOpen] = useState(false);
+
+    const [needsReviewOnly, setNeedsReviewOnly] = useState(() => {
+        const saved = localStorage.getItem('needsReviewOnly');
+        return saved !== null ? JSON.parse(saved) : false;
+    });
+
+    useEffect(() => {
+        localStorage.setItem('needsReviewOnly', JSON.stringify(needsReviewOnly));
+    }, [needsReviewOnly]);
 
     const [companyFilter, setCompanyFilter] = useState(() => {
         const saved = localStorage.getItem('companyFilter');
@@ -447,11 +497,18 @@ function App() {
         setRemoveKeywords([]);
         localStorage.removeItem('removeKeywords');
 
+        setExcludeLocations([]);
+        localStorage.removeItem('excludeLocations');
+        setIsExcludedLocationsOpen(false);
+
         setKeywordMatchMode('any');
         localStorage.removeItem('keywordMatchMode');
 
         setCompanyFilter(uniqueCompanies);
         localStorage.removeItem('companyFilter');
+
+        setNeedsReviewOnly(false);
+        localStorage.removeItem('needsReviewOnly');
 
         setGroupByCompany(false);
         localStorage.removeItem('groupByCompany');
@@ -478,6 +535,11 @@ function App() {
                 const matchesLocationFilter =
                     locationFilter.length === 0 || locationFilter.includes(job.location);
 
+                const matchesExcludeLocations = excludeLocations.every((locTag) => {
+                    const lowerLocTag = locTag.toLowerCase();
+                    return !(job.location || '').toLowerCase().includes(lowerLocTag);
+                });
+
                 const matchesUsEligible =
                     usEligibleFilter === 'all' ||
                     (usEligibleFilter === 'yes' && job.us_eligible) ||
@@ -487,7 +549,9 @@ function App() {
                     platformFilter.length === 0 || platformFilter.includes(job.platform);
 
                 const matchCompanyFilter =
-                    companyFilter.length === 0 || companyFilter.includes(job.company);
+                    (companyFilter.length === 0 || companyFilter.includes(job.company)) &&
+                    (!needsReviewOnly ||
+                        (job.company || '').trim().toLowerCase() === 'needs review');
 
                 const matchStatusFilter =
                     statusFilter === 'all' ||
@@ -536,6 +600,7 @@ function App() {
                 return (
                     matchesSearch &&
                     matchesLocationFilter &&
+                    matchesExcludeLocations &&
                     matchPlatformFilter &&
                     matchesUsEligible &&
                     matchStatusFilter &&
@@ -570,6 +635,7 @@ function App() {
         appliedRolesSet,
         searchTerm,
         locationFilter,
+        excludeLocations,
         usEligibleFilter,
         platformFilter,
         statusFilter,
@@ -578,6 +644,7 @@ function App() {
         keywordMatchMode,
         sortBy,
         companyFilter,
+        needsReviewOnly,
         excludeAppliedBefore,
     ]);
 
@@ -805,6 +872,10 @@ function App() {
                         (job) => job.title || 'Untitled Role'
                     );
 
+                    const twoWeeksCutoff = new Date();
+                    twoWeeksCutoff.setHours(0, 0, 0, 0);
+                    twoWeeksCutoff.setDate(twoWeeksCutoff.getDate() - 14);
+
                     for (const [jobTitle, titleJobs] of Object.entries(byTitle)) {
                         const titleKey = `title:${companyName}|||${jobTitle}`;
                         const isTitleCollapsedNow = collapsedCompanies[titleKey] ?? true;
@@ -814,6 +885,28 @@ function App() {
                             appliedRolesSet.has(`${normTitle}|||${normCompany}`) &&
                             titleJobs.some((j) => j.status !== 'Applied');
 
+                        let allOlderThanTwoWeeks = titleJobs.length > 0;
+                        let newestJobDate = null;
+                        let newestJobTs = -Infinity;
+
+                        for (const j of titleJobs) {
+                            const rawDate = j.date || j.last_updated;
+                            if (!rawDate) {
+                                allOlderThanTwoWeeks = false;
+                                continue;
+                            }
+                            const d = new Date(rawDate);
+                            d.setHours(0, 0, 0, 0);
+                            const ts = d.getTime();
+                            if (Number.isNaN(ts) || ts >= twoWeeksCutoff.getTime()) {
+                                allOlderThanTwoWeeks = false;
+                            }
+                            if (!Number.isNaN(ts) && ts > newestJobTs) {
+                                newestJobTs = ts;
+                                newestJobDate = rawDate;
+                            }
+                        }
+
                         out.push({
                             type: 'title-header',
                             groupKey: titleKey,
@@ -821,6 +914,8 @@ function App() {
                             count: titleJobs.length,
                             isCollapsed: isTitleCollapsedNow,
                             hasAppliedRole,
+                            allOlderThanTwoWeeks,
+                            newestJobDate,
                         });
 
                         if (!isTitleCollapsedNow) {
@@ -1230,6 +1325,10 @@ function App() {
     useEffect(() => {
         localStorage.setItem('removeKeywords', JSON.stringify(removeKeywords));
     }, [removeKeywords]);
+
+    useEffect(() => {
+        localStorage.setItem('excludeLocations', JSON.stringify(excludeLocations));
+    }, [excludeLocations]);
 
     useEffect(() => {
         localStorage.setItem('keywordMatchMode', keywordMatchMode);
@@ -1746,6 +1845,29 @@ function App() {
                         </div>
                     </div>
 
+                    {/* Needs Review Toggle under Companies */}
+                    <div className="flex items-center justify-between px-0.5 -mt-1">
+                        <label className="inline-flex items-center gap-1.5 text-xs text-gray-700 cursor-pointer select-none">
+                            <input
+                                type="checkbox"
+                                checked={!!needsReviewOnly}
+                                onChange={(e) => setNeedsReviewOnly(e.target.checked)}
+                                className="rounded border-gray-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                            />
+                            <span>Needs Review</span>
+                        </label>
+                        <span className="text-[10px] text-gray-500">
+                            (
+                            {
+                                jobs.filter(
+                                    (j) =>
+                                        (j.company || '').trim().toLowerCase() === 'needs review'
+                                ).length
+                            }
+                            )
+                        </span>
+                    </div>
+
                     {/* Keyword filtering section in sidebar */}
                     <div className="flex flex-col gap-1 my-1">
                         <div className="flex flex-col gap-0.5 mb-0">
@@ -1789,6 +1911,33 @@ function App() {
                                 placeholder="Type to exclude..."
                                 accentColor="#dc2626"
                             />
+                        </div>
+
+                        {/* Expandable Location Exclusion List after Exclude Keywords */}
+                        <div className="flex flex-col gap-0.5 mt-0.5">
+                            <button
+                                type="button"
+                                onClick={() => setIsExcludedLocationsOpen((prev) => !prev)}
+                                className="flex items-center justify-between text-[10px] font-bold text-red-600 text-left bg-transparent border-none p-0 cursor-pointer"
+                            >
+                                <span>
+                                    Locations
+                                    {excludeLocations.length > 0 ? ` (${excludeLocations.length})` : ''}
+                                </span>
+                                <span>{isExcludedLocationsOpen ? '▲' : '▼'}</span>
+                            </button>
+
+                            {isExcludedLocationsOpen && (
+                                <TagInput
+                                    tags={excludeLocations}
+                                    onAddTag={(tag) => setExcludeLocations((prev) => [...prev, tag])}
+                                    onRemoveTag={(tag) =>
+                                        setExcludeLocations((prev) => prev.filter((t) => t !== tag))
+                                    }
+                                    placeholder="Exclude location..."
+                                    accentColor="#dc2626"
+                                />
+                            )}
                         </div>
                     </div>
 
@@ -1879,6 +2028,8 @@ function App() {
                             getDateGradationColor,
                             getPlatformColor,
                             duplicateCounts,
+                            appliedCompaniesSet,
+                            appliedRolesSet,
                         }}
                         style={{ height: '100%' }}
                     />

@@ -98,21 +98,20 @@ const JobCard = React.memo(({
 
             {/* Title and Date Gradation Badge */}
             <div className="text-center mb-2">
-                <div className="flex items-center justify-center flex-wrap gap-1.5 mb-0.5">
-                    <h3 className="text-base font-semibold text-gray-900 leading-snug m-0">
-                        {job.title || 'Untitled Role'} ({job.duplicateCount ?? 1})
-                    </h3>
-
-                    {/* Role-level (title + company) applied-before badge */}
-                    {hasAppliedRole && (
+                {hasAppliedRole && (
+                    <div className="text-left mb-1">
                         <span
-                            className="text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded"
+                            className="inline-block text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded"
                             title="You have applied to this exact role and company before"
                         >
                             AB-Role ⚠️
                         </span>
-                    )}
-                </div>
+                    </div>
+                )}
+
+                <h3 className="text-base font-semibold text-gray-900 leading-snug m-0 mb-0.5">
+                    {job.title || 'Untitled Role'} ({job.duplicateCount ?? 1})
+                </h3>
 
                 <div
                     style={{
@@ -132,27 +131,27 @@ const JobCard = React.memo(({
 
             {/* Details Section */}
             <div className="text-gray-600 space-y-1.5">
-                <div className="flex items-center flex-wrap gap-1.5">
-                    <span>
-                        <strong>Company:</strong> {job.company || 'N/A'}
-                    </span>
-
-                    {/* Company-level applied-before badge */}
+                <div>
                     {hasAppliedCompany && (
-                        <span
-                            className="text-[10px] font-medium bg-orange-50 text-orange-700 border border-orange-200 px-1.5 py-0.5 rounded"
-                            title="You have applied to this company before"
-                        >
-                            AB-Co ⚠️
-                        </span>
+                        <div className="text-left mb-1">
+                            <span
+                                className="inline-block text-[10px] font-medium bg-orange-50 text-orange-700 border border-orange-200 px-1.5 py-0.5 rounded"
+                                title="You have applied to this company before"
+                            >
+                                AB-Co ⚠️
+                            </span>
+                        </div>
                     )}
+                    <div>
+                        <strong>Company:</strong> {job.company || 'N/A'}
+                    </div>
                 </div>
 
                 <div>
                     <strong>Platform:</strong>{' '}
                     <span
                         style={{ backgroundColor: getPlatformColor(job.platform), color: 'white' }}
-                        className="font-bold border rounded p-1 m-1"
+                        className="text-[10px] font-bold border rounded p-1 m-1"
                     >
                         {job.platform || 'N/A'}
                     </span>
