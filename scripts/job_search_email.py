@@ -72,7 +72,7 @@ TOKEN_PATH = PROJECT_ROOT / "secrets" / "token.json"
 ENV_FILE = PROJECT_ROOT / ".env"
 
 # Root Output & Data Directories (Absolute)
-CSV_DIR = PROJECT_ROOT / "csv_output"
+PROCESSED_EXPORTS_DIR = PROJECT_ROOT / "csv_output"
 LOGS_DIR = PROJECT_ROOT / "logs"
 ARCHIVES_DIR = PROJECT_ROOT / "archives"
 DATA_DIR = PROJECT_ROOT / "data"
@@ -83,10 +83,6 @@ LOGS_ARCHIVE_DIR = ARCHIVES_DIR / "logs"
 # Save platform stats to /app/data/platform_stats.json
 PLATFORM_STATS_PATH = DATA_DIR / 'platform_stats.json'  # persists across runs
 
-
-CSV_HEADERS = ["Date", "Title", "Company", "Location", "Comp", "Platform",
-               "URL", "MessageID", "GmailLink", "Notes", "Status", "StaffingAgency", "USEligible"]
-
 # Formatted timestamp: YYYY_MM_DD_SS (year_mo_da_second)
 TIMESTAMP_FORMATTED = datetime.now().strftime("%Y_%m_%d_%S")
 TIMESTAMP = datetime.now().strftime("%Y%m%d%H%M%S")
@@ -96,9 +92,6 @@ RUN_DATE = datetime.now().strftime("%Y-%m-%d")
 LOG_FILE = LOGS_DIR / f"{TIMESTAMP_FORMATTED}_job_listings.log"
 ERROR_LOG_FILE = LOGS_DIR / f"{TIMESTAMP_FORMATTED}_job_listings_errors.log"
 SUMMARY_LOG_FILE = LOGS_DIR / f"{TIMESTAMP_FORMATTED}_job_listings_summary.log"
-
-# One CSV per run, dated and timestamped
-CSV_PATH = CSV_DIR / f"job_listings_{RUN_DATE}_{TIMESTAMP}.csv"
 
 
 # --- Local LLM (Ollama) config ---
@@ -113,7 +106,7 @@ OLLAMA_TEMPERATURE = 0.1
 FETCH_WORKERS = 8
 CLASSIFY_WORKERS = 2
 REQUEST_TIMEOUT = 12
-MAX_PAGE_TEXT_CHARS = 4000
+MAX_PAGE_TEXT_CHARS = 15000
 
 PROGRESS_LOG_EVERY_N = 10
 PROGRESS_LOG_EVERY_SECS = 30
@@ -353,7 +346,6 @@ def write_summary_log(stats: dict):
         f"Digest emails scanned:     {stats.get('emails_scanned', 0)}",
         f"Job postings extracted:    {stats.get('jobs_extracted', 0)}",
         f"Jobs upserted to MongoDB:  {stats.get('mongo_upserted', 0)}",
-        f"CSV rows written:          {stats.get('csv_rows_written', 0)}",
         f"URLs enriched:             {stats.get('urls_enriched', 0)}",
         f"Enrichment failures:       {stats.get('enrich_failures', 0)}",
         f"Duration:                  {format_duration(stats.get('duration_secs', 0))}",
@@ -453,6 +445,13 @@ def save_jobs_to_mongo(jobs, collection, logger):
     inserted_or_updated = 0
 
     for j in jobs:
+        page_text = j.get("page_text") or j.get("_page_text") or ""
+        meta = j.get("meta") or {
+            "final_url": j.get("url", ""),
+            "http_status": j.get("http_status"),
+            "fetched_at": j.get("fetched_at"),
+        }
+
         doc = {
             "title": j.get("title", ""),
             "company": j.get("company", ""),
@@ -467,6 +466,8 @@ def save_jobs_to_mongo(jobs, collection, logger):
             "is_staffing_agency": j.get("staffing_agency", ""),
             "us_eligible": j.get("us_eligible", ""),
             "deleted": j.get("deleted", False),
+            "page_text": page_text,
+            "meta": meta,
             "last_updated": datetime.now(timezone.utc),
         }
 
@@ -916,6 +917,14 @@ _domain_lock = threading.Lock()
 NO_THROTTLE_DOMAINS = {'glassdoor.com', 'ziprecruiter.com', 'monster.com'}
 
 
+def _clean_page_text(raw_html: str) -> str:
+    soup = BeautifulSoup(raw_html, "html.parser")
+    for tag in soup(["script", "style", "nav", "footer", "header"]):
+        tag.decompose()
+    cleaned = re.sub(r'\s+', ' ', soup.get_text(separator=" ", strip=True)).strip()
+    return cleaned[:MAX_PAGE_TEXT_CHARS]
+
+
 def _throttle_domain(url, logger):
     domain = urlparse(url).netloc.lower()
     if not domain:
@@ -935,8 +944,10 @@ def _throttle_domain(url, logger):
 
 def stage1_resolve_and_fetch(job, session, logger):
     url = job.get('url', '')
+    fetched_at = datetime.now(timezone.utc).isoformat()
     if not url:
-        job['_page_text'] = None
+        job['page_text'] = ""
+        job['meta'] = {"final_url": "", "http_status": None, "fetched_at": fetched_at, "fetch_method": "none"}
         job['notes'] = "No URL to enrich"
         return job
     try:
@@ -944,32 +955,43 @@ def stage1_resolve_and_fetch(job, session, logger):
 
         resp = session.get(url, headers=DEFAULT_HEADERS, timeout=REQUEST_TIMEOUT, allow_redirects=True)
         job['url'] = resp.url
+        job['meta'] = {
+            "final_url": resp.url,
+            "http_status": resp.status_code,
+            "fetched_at": fetched_at,
+            "fetch_method": "requests",
+        }
 
         if resp.status_code >= 400:
-            job['_page_text'] = None
+            job['page_text'] = ""
             job['notes'] = f"Job page returned HTTP {resp.status_code}"
         else:
-            soup = BeautifulSoup(resp.text, "html.parser")
-            for tag in soup(["script", "style", "nav", "footer", "header"]):
-                tag.decompose()
-            job['_page_text'] = soup.get_text(separator=" ", strip=True)[:MAX_PAGE_TEXT_CHARS]
+            job['page_text'] = _clean_page_text(resp.text)
             job['notes'] = ""
     except requests.RequestException as e:
-        job['_page_text'] = None
+        job['page_text'] = ""
+        job['meta'] = {
+            "final_url": job.get('url', ''),
+            "http_status": None,
+            "fetched_at": fetched_at,
+            "fetch_method": "requests",
+            "error": str(e),
+        }
         job['notes'] = f"Fetch failed: {e}"
         logger.warning(f"Enrichment fetch failed for {url}: {e}")
     return job
 
 
 def stage2_llm_fill(job, client, logger):
-    page_text = job.pop('_page_text', None)
+    page_text = job.get('page_text') or job.pop('_page_text', "")
+    job.pop('_page_text', None)
     if page_text and (not job.get('location') or not job.get('comp')):
         user_prompt = (
             f"Title: {job.get('title', '')}\n"
             f"Company: {job.get('company', '')}\n"
             f"Current location: {job.get('location', '')}\n"
             f"Current comp: {job.get('comp', '')}\n\n"
-            f"Page text:\n{page_text}"
+            f"Page text:\n{page_text[:6000]}"
         )
         raw = call_ollama(client, ENRICH_SYSTEM_PROMPT, user_prompt, logger,
                           note=f"(enrich '{job.get('title', '')[:40]}')", schema=ENRICH_OBJECT_SCHEMA)
@@ -1011,8 +1033,10 @@ def setup_selenium_driver():
 
 def enrich_job(job, logger):
     url = job.get('url')
+    fetched_at = datetime.now(timezone.utc).isoformat()
     if not url:
-        job['_page_text'] = None
+        job['page_text'] = ""
+        job['meta'] = {"final_url": "", "http_status": None, "fetched_at": fetched_at, "fetch_method": "none"}
         job['notes'] = "No URL to enrich"
         return job
 
@@ -1028,15 +1052,24 @@ def enrich_job(job, logger):
         driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
         time.sleep(3)
 
-        soup = BeautifulSoup(driver.page_source, "html.parser")
-        for tag in soup(["script", "style", "nav", "footer", "header"]):
-            tag.decompose()
-
-        job['_page_text'] = soup.get_text(separator=" ", strip=True)[:MAX_PAGE_TEXT_CHARS]
+        job['page_text'] = _clean_page_text(driver.page_source)
+        job['meta'] = {
+            "final_url": driver.current_url or url,
+            "http_status": 200,
+            "fetched_at": fetched_at,
+            "fetch_method": "selenium",
+        }
         job['notes'] = ""
     except Exception as e:
         logger.warning(f"Selenium enrichment failed for {url}: {e}")
-        job['_page_text'] = None
+        job['page_text'] = ""
+        job['meta'] = {
+            "final_url": url,
+            "http_status": None,
+            "fetched_at": fetched_at,
+            "fetch_method": "selenium",
+            "error": str(e),
+        }
         job['notes'] = f"Fetch with Selenium failed: {e}"
     finally:
         if driver is not None:
@@ -1059,22 +1092,6 @@ def enrich_all_jobs(jobs, logger, stats):
     stats['enrich_failures'] = sum(1 for j in enriched if j.get('notes', '').startswith('Fetch failed')
                                    or 'HTTP' in j.get('notes', ''))
     return enriched
-
-
-# ==================== CSV ====================
-
-def write_run_csv(rows, logger):
-    if not rows:
-        return
-    CSV_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        with open(CSV_PATH, mode='w', newline='', encoding='utf-8') as f:
-            writer = csv.writer(f)
-            writer.writerow(CSV_HEADERS)
-            writer.writerows(rows)
-        logger.info(f"Wrote run CSV: {CSV_PATH}")
-    except Exception as e:
-        logger.error(f"Failed to write run CSV: {e}")
 
 
 # ==================== PLATFORM YIELD TRACKING ====================
@@ -1160,8 +1177,8 @@ def export_processed_emails_csv(gmail_service, logger):
         platform = guess_platform_from_email(from_header, subject)
         rows.append([date, subject, platform, msg_id, build_gmail_link(msg_id)])
 
-    CSV_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = CSV_DIR / f"processed_emails_{RUN_DATE}_{TIMESTAMP}.csv"
+    PROCESSED_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = PROCESSED_EXPORTS_DIR / f"processed_emails_{RUN_DATE}_{TIMESTAMP}.csv"
     try:
         with open(out_path, mode='w', newline='', encoding='utf-8') as f:
             writer = csv.writer(f)
@@ -1272,7 +1289,6 @@ def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed
         'emails_scanned': 0,
         'jobs_extracted': 0,
         'mongo_upserted': 0,
-        'csv_rows_written': 0,
         'urls_enriched': 0,
         'enrich_failures': 0,
     }
@@ -1347,9 +1363,7 @@ def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed
             logger.info(f"Visiting all {len(all_jobs)} job URL(s) to fill in missing details...")
             all_jobs = enrich_all_jobs(all_jobs, logger, stats)
 
-        rows_to_append = []
         for j in all_jobs:
-            status = "Needs Review" if (not j.get('location') or not j.get('comp')) else "OK"
             staffing = is_staffing_agency(j['company'])
             generic_co = is_generic_company(j['company'])
             us_eligible, eligibility_reason = classify_us_eligibility(j['location'], j['comp'])
@@ -1361,22 +1375,19 @@ def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed
             notes = j.get('notes', '')
             if eligibility_reason:
                 notes = f"{notes}; {eligibility_reason}" if notes else eligibility_reason
-
-            row = [j['date'], j['title'], j['company'], j['location'], j['comp'], j['platform'],
-                   j['url'], j['message_id'], j['gmail_link'], notes, status,
-                   "Yes" if staffing else "No", us_eligible]
-            rows_to_append.append(row)
-
-        stats['csv_rows_written'] = len(rows_to_append)
-        write_run_csv(rows_to_append, logger)
+            j['notes'] = notes
 
         if dry_run:
-            logger.info("--dry-run: not writing to MongoDB or modifying Gmail labels; CSV written for review above.")
-            print(f"\n{len(rows_to_append)} job(s) extracted:")
-            for row in rows_to_append:
-                agency_tag = " [AGENCY]" if row[11] == "Yes" else ""
-                eligibility_tag = " [NON-US]" if row[12] == "No" else ""
-                print(f"  [{row[10]}]{agency_tag}{eligibility_tag} {row[2]} -- {row[1]} ({row[3]}, {row[4] or 'comp n/a'}) [{row[5]}] {row[6]}")
+            logger.info("--dry-run: not writing to MongoDB or modifying Gmail labels.")
+            print(f"\n{len(all_jobs)} job(s) extracted:")
+            for j in all_jobs:
+                status = "Needs Review" if (not j.get('location') or not j.get('comp')) else "OK"
+                agency_tag = " [AGENCY]" if j.get('staffing_agency') == "Yes" else ""
+                eligibility_tag = " [NON-US]" if j.get('us_eligible') == "No" else ""
+                deleted_tag = " [DELETED]" if j.get('deleted') else ""
+                jd_chars = len(j.get('page_text') or "")
+                print(f"  [{status}]{agency_tag}{eligibility_tag}{deleted_tag} {j['company']} -- {j['title']} "
+                      f"({j['location']}, {j['comp'] or 'comp n/a'}) [{j['platform']}] (jd={jd_chars} chars) {j['url']}")
         else:
             mongo_collection = get_mongo_collection(logger)
             if MONGO_ENABLED and mongo_collection is None:
@@ -1422,7 +1433,7 @@ def main(dry_run=False, no_enrich=False, reprocess_recent=None, export_processed
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Scan job-alert digest emails and extract individual postings.")
     parser.add_argument('--dry-run', action='store_true',
-                        help="Extract and enrich, print/write CSV for review, but don't touch Gmail labels or MongoDB.")
+                        help="Extract and enrich, print summary, but don't touch Gmail labels or MongoDB.")
     parser.add_argument('--no-enrich', action='store_true',
                         help="Skip visiting job URLs -- faster, useful for testing the extraction prompt alone.")
     parser.add_argument('--reprocess-recent', type=int, default=None, metavar='N',

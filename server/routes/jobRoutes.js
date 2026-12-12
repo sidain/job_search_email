@@ -39,55 +39,74 @@ function resolveLogFilePath(logPath) {
 // GET all active jobs
 router.get('/', async (req, res) => {
     try {
-        const currentDate= new Date();
+        const currentDate = new Date();
         const oneMonthAgo = new Date();
         oneMonthAgo.setMonth(currentDate.getMonth() - 1);
 
-        const jobs = await Job.find({ 
+        const jobs = await Job.find({
             deleted: { $ne: true },
-
-            last_updated: { 
+            last_updated: {
                 $gte: oneMonthAgo,
-                $lte: currentDate
+                $lte: currentDate,
             },
         }).sort({ last_updated: -1 });
 
+        const appliedDocs = await Job.find({
+            status: 'Applied',
+        }, 'title company');
 
-        const appliedDocs = await Job.find({ 
-            status: 'Applied', 
-        }, 'company');
+        const appliedCompanies = new Set();
+        const appliedRoles = new Set();
 
-        // const appliedCompanies = Job.find({ status: 'Applied' });
-        const appliedCompanies = new Set(
-            appliedDocs.map(doc => doc.company ? doc.company.trim().toLowerCase() : '').filter(Boolean)
-        );
+        appliedDocs.forEach((doc) => {
+            const titleKey = doc.title ? doc.title.trim().toLowerCase() : '';
+            const companyKey = doc.company ? doc.company.trim().toLowerCase() : '';
+
+            if (companyKey) {
+                appliedCompanies.add(companyKey);
+            }
+            if (titleKey && companyKey) {
+                appliedRoles.add(`${titleKey}|||${companyKey}`);
+            }
+        });
 
         // Count duplicates across the returned `jobs` based on title + company
         const duplicateCounts = new Map();
-        jobs.forEach(job => {
+        jobs.forEach((job) => {
             const titleKey = job.title ? job.title.trim().toLowerCase() : '';
             const companyKey = job.company ? job.company.trim().toLowerCase() : '';
             const key = `${titleKey}|||${companyKey}`;
             duplicateCounts.set(key, (duplicateCounts.get(key) || 0) + 1);
         });
 
-        // 3. Map over the jobs and attach the computed 'appliedBefore' flag
-        const jobsWithFlag = jobs.map(job => {
+        // Attach applied company & role flags to each job
+        const jobsWithFlag = jobs.map((job) => {
             const titleNormalized = job.title ? job.title.trim().toLowerCase() : '';
             const companyNormalized = job.company ? job.company.trim().toLowerCase() : '';
-            const hasAppliedBefore = appliedCompanies.has(companyNormalized) && job.status !== 'Applied';
-            const dupCount = duplicateCounts.get(`${titleNormalized}|||${companyNormalized}`) || 1;
+            const roleKey = `${titleNormalized}|||${companyNormalized}`;
+
+            const hasAppliedCompanyBefore =
+                Boolean(companyNormalized) &&
+                appliedCompanies.has(companyNormalized) &&
+                job.status !== 'Applied';
+
+            const hasAppliedRoleBefore =
+                Boolean(titleNormalized && companyNormalized) &&
+                appliedRoles.has(roleKey) &&
+                job.status !== 'Applied';
+
+            const dupCount = duplicateCounts.get(roleKey) || 1;
 
             return {
                 ...job.toObject(),
-                appliedBefore: hasAppliedBefore,
+                appliedBefore: hasAppliedRoleBefore,
+                appliedRoleBefore: hasAppliedRoleBefore,
+                appliedCompanyBefore: hasAppliedCompanyBefore,
                 duplicateCount: dupCount,
             };
         });
 
-
         res.json(jobsWithFlag);
-
     } catch (error) {
         console.error('Error fetching jobs:', error);
         res.status(500).json({ message: 'Error fetching jobs', error });
@@ -101,9 +120,9 @@ router.get('/emailScan/status', async (req, res) => {
 
     const resolvedLogFile = resolveLogFilePath(currentLogFile);
 
-    const  now = Date.now();
+    const now = Date.now();
     const durationSinceLastCheck = lastStatusCheckTime
-        ? Number(((now - lastStatusCheckTime) / 1000).toFixed(2)) // seconds since last check
+        ? Number(((now - lastStatusCheckTime) / 1000).toFixed(2))
         : null;
 
     lastStatusCheckTime = now;
@@ -114,7 +133,7 @@ router.get('/emailScan/status', async (req, res) => {
             const lines = fileContent
                 .replace(/\r(?!\n)/g, '\n')
                 .split(/\r?\n/)
-                .map(line => line.trim())
+                .map((line) => line.trim())
                 .filter(Boolean);
 
             if (lines.length > 0) {
@@ -125,34 +144,20 @@ router.get('/emailScan/status', async (req, res) => {
         }
     }
 
-
-    // if (currentLogFile && fs.existsSync(currentLogFile)) {
-    //     try {
-    //         const fileContent = fs.readFileSync(currentLogFile, 'utf8');
-    //         const lines = fileContent.split(/\r?\n/).filter(line => line.trim() !== '');
-    //         if (lines.length > 0) {
-    //             lastLine = lines[lines.length - 1];
-    //         }
-    //     } catch (err) {
-    //         console.error('Error reading log file for status:', err);
-    //     }
-    // }
-
     if (currentLogFile && fs.existsSync(currentLogFile)) {
         try {
             const fileContent = fs.readFileSync(currentLogFile, 'utf8');
-            // Normalize lone \r progress updates to newlines as well
             const lines = fileContent
                 .replace(/\r(?!\n)/g, '\n')
                 .split(/\r?\n/)
-                .map(line => line.trim())
+                .map((line) => line.trim())
                 .filter(Boolean);
 
             console.log('[status debug]', {
                 currentLogFile,
                 bytes: Buffer.byteLength(fileContent, 'utf8'),
                 lineCount: lines.length,
-                lastLine: lines[lines.length - 1] ?? null
+                lastLine: lines[lines.length - 1] ?? null,
             });
 
             if (lines.length > 0) {
@@ -164,8 +169,6 @@ router.get('/emailScan/status', async (req, res) => {
     } else {
         console.log('[status debug] missing or null currentLogFile:', currentLogFile);
     }
-
-
 
     res.json({
         isScanning: isScanning,
@@ -186,7 +189,7 @@ router.post('/emailAppliedScan', async (req, res) => {
         isScanning = true;
         scanStartTime = Date.now();
         lastScanDuration = null;
-        lastStatusCheckTime = null; // Fresh start for status delta timing
+        lastStatusCheckTime = null;
 
         const args = ['-u', 'scripts/job_applied_declined.py'];
 
@@ -197,7 +200,6 @@ router.post('/emailAppliedScan', async (req, res) => {
 
         const rootDir = path.join(__dirname, '../../');
         const logsDir = path.join(rootDir, 'logs');
-        const logFile = path.join(logsDir, 'job_applied_email.log');
 
         if (!fs.existsSync(logsDir)) {
             fs.mkdirSync(logsDir, { recursive: true });
@@ -210,9 +212,9 @@ router.post('/emailAppliedScan', async (req, res) => {
         const logFilePath = path.join(logsDir, logFilename);
         const logStream = fs.createWriteStream(logFilePath, { flags: 'a' });
 
-        currentLogFile = logFilePath; // Store it so status can read it
+        currentLogFile = logFilePath;
 
-    const pythonProcess = spawn('python3', args, {
+        const pythonProcess = spawn('python3', args, {
             cwd: rootDir,
         });
 
@@ -225,16 +227,15 @@ router.post('/emailAppliedScan', async (req, res) => {
             logStream.end();
         });
 
-        // Pipe Python stdout and stderr directly into our log file stream
         pythonProcess.stdout.pipe(logStream);
         pythonProcess.stderr.pipe(logStream);
 
-        pythonProcess.stdout.on('data', data => { 
-            stdoutData += data.toString(); 
+        pythonProcess.stdout.on('data', (data) => {
+            stdoutData += data.toString();
         });
 
-        pythonProcess.stderr.on('data', data => { 
-            stderrData += data.toString(); 
+        pythonProcess.stderr.on('data', (data) => {
+            stderrData += data.toString();
         });
 
         pythonProcess.on('close', (code) => {
@@ -248,13 +249,12 @@ router.post('/emailAppliedScan', async (req, res) => {
         return res.json({
             message: 'Scanner started',
             pid: pythonProcess.pid,
-            logFile: logFilename
+            logFile: logFilename,
         });
-        
     } catch (err) {
         console.error(err);
         return res.status(500).json({ message: 'Server error triggering applied scan', error: err.message });
-    };
+    }
 });
 
 
@@ -271,7 +271,7 @@ router.post('/emailJobScan1', async (req, res) => {
         lastStatusCheckTime = null;
 
         const { dryRun, noEnrich } = req.body;
-        const args = ['-u','scripts/ats_job_ingester.py'];
+        const args = ['-u', 'scripts/ats_job_ingester.py'];
 
         if (dryRun) args.push('--dry-run');
         if (noEnrich) args.push('--no-enrich');
@@ -283,7 +283,6 @@ router.post('/emailJobScan1', async (req, res) => {
             fs.mkdirSync(logsDir, { recursive: true });
         }
 
-        // Move older log files to archives/logs/<subfolder> before generating new log
         archiveOldEmailScanLogs(logsDir, rootDir);
 
         const timestampStr = getFormattedTimestamp();
@@ -291,7 +290,7 @@ router.post('/emailJobScan1', async (req, res) => {
         const logFilePath = path.join(logsDir, logFilename);
         const logStream = fs.createWriteStream(logFilePath, { flags: 'a' });
 
-        currentLogFile = logFilePath; // Store it so status can read it
+        currentLogFile = logFilePath;
 
         const pythonProcess = spawn('python3', args, {
             cwd: rootDir,
@@ -306,16 +305,15 @@ router.post('/emailJobScan1', async (req, res) => {
             logStream.end();
         });
 
-        // Pipe Python stdout and stderr directly into our log file stream
         pythonProcess.stdout.pipe(logStream);
         pythonProcess.stderr.pipe(logStream);
 
-        pythonProcess.stdout.on('data', data => { 
-            stdoutData += data.toString(); 
+        pythonProcess.stdout.on('data', (data) => {
+            stdoutData += data.toString();
         });
 
-        pythonProcess.stderr.on('data', data => { 
-            stderrData += data.toString(); 
+        pythonProcess.stderr.on('data', (data) => {
+            stderrData += data.toString();
         });
 
         pythonProcess.on('close', (code) => {
@@ -329,9 +327,8 @@ router.post('/emailJobScan1', async (req, res) => {
         return res.json({
             message: 'Scanner started',
             pid: pythonProcess.pid,
-            logFile: logFilename
+            logFile: logFilename,
         });
-
     } catch (error) {
         console.error('Server error triggering scan:', error);
         return res.status(500).json({ message: 'Server error triggering scan', error: error.message });
@@ -352,7 +349,7 @@ router.post('/emailScan', async (req, res) => {
         lastStatusCheckTime = null;
 
         const { dryRun, noEnrich } = req.body;
-        const args = ['-u','scripts/job_search_email.py'];
+        const args = ['-u', 'scripts/job_search_email.py'];
 
         if (dryRun) args.push('--dry-run');
         if (noEnrich) args.push('--no-enrich');
@@ -364,7 +361,6 @@ router.post('/emailScan', async (req, res) => {
             fs.mkdirSync(logsDir, { recursive: true });
         }
 
-        // Move older log files to archives/logs/<subfolder> before generating new log
         archiveOldEmailScanLogs(logsDir, rootDir);
 
         const timestampStr = getFormattedTimestamp();
@@ -372,7 +368,7 @@ router.post('/emailScan', async (req, res) => {
         const logFilePath = path.join(logsDir, logFilename);
         const logStream = fs.createWriteStream(logFilePath, { flags: 'a' });
 
-        currentLogFile = logFilePath; // Store it so status can read it
+        currentLogFile = logFilePath;
 
         const pythonProcess = spawn('python3', args, {
             cwd: rootDir,
@@ -387,16 +383,15 @@ router.post('/emailScan', async (req, res) => {
             logStream.end();
         });
 
-        // Pipe Python stdout and stderr directly into our log file stream
         pythonProcess.stdout.pipe(logStream);
         pythonProcess.stderr.pipe(logStream);
 
-        pythonProcess.stdout.on('data', data => { 
-            stdoutData += data.toString(); 
+        pythonProcess.stdout.on('data', (data) => {
+            stdoutData += data.toString();
         });
 
-        pythonProcess.stderr.on('data', data => { 
-            stderrData += data.toString(); 
+        pythonProcess.stderr.on('data', (data) => {
+            stderrData += data.toString();
         });
 
         pythonProcess.on('close', (code) => {
@@ -410,60 +405,14 @@ router.post('/emailScan', async (req, res) => {
         return res.json({
             message: 'Scanner started',
             pid: pythonProcess.pid,
-            logFile: logFilename
+            logFile: logFilename,
         });
-
     } catch (error) {
         console.error('Server error triggering scan:', error);
         return res.status(500).json({ message: 'Server error triggering scan', error: error.message });
     }
 });
 
-
-// PATCH update job (supports single or batch update via ?batch=true)
-// PATCH update job by ID
-// PATCH update job (supports single or batch update via ?batch=true)
-// router.patch('/:id', async (req, res) => {
-//     try {
-//         const { id } = req.params;
-//         const { batch, company, title } = req.query;
-
-//         // If batch is requested, update all documents matching company and title
-//         if (batch === 'true' && company && title) {
-//             const decodedCompany = decodeURIComponent(company);
-//             const decodedTitle = decodeURIComponent(title);
-
-//             const result = await Job.updateMany(
-//                 { 
-//                     company: { $regex: new RegExp(`^${decodedCompany}$`, 'i') }, 
-//                     title: { $regex: new RegExp(`^${decodedTitle}$`, 'i') } 
-//                 }, 
-//                 { $set: req.body }
-//             );
-
-//             return res.json({ 
-//                 message: 'Batch updated successfully', 
-//                 modifiedCount: result.modifiedCount 
-//             });
-//         }
-
-//         // Standard single-item update
-//         const updatedJob = await Job.findByIdAndUpdate(
-//             id, 
-//             { $set: req.body }, 
-//             { new: true, runValidators: true }
-//         );
-
-//         if (!updatedJob) {
-//             return res.status(404).json({ message: 'Job not found' });
-//         }
-
-//         res.json({ message: 'Job updated successfully', job: updatedJob });
-//     } catch (error) {
-//         console.error('Error updating job:', error);
-//         res.status(500).json({ message: 'Error updating job', error: error.message });
-//     }
-// });
 
 // PATCH update job (supports single or batch update via ?batch=true)
 router.patch('/:id', async (req, res) => {
@@ -510,76 +459,6 @@ router.patch('/:id', async (req, res) => {
     }
 });
 
-
-// DELETE (soft delete) all jobs with matching company and title
-// router.delete('/:id', async (req, res) => {
-//     try {
-//         const { company, title } = req.query;
-
-//         if (!company || !title) {
-//             return res.status(400).json({ message: 'Company and title parameters are required' });
-//         }
-
-//         const result = await Job.updateMany(
-//             { 
-//                 company: decodeURIComponent(company), 
-//                 title: decodeURIComponent(title) 
-//             }, 
-//             { deleted: true }
-//         );
-
-//         res.json({ 
-//             message: 'Jobs deleted successfully', 
-//             modifiedCount: result.modifiedCount 
-//         });
-//     } catch (error) {
-//         res.status(500).json({ message: 'Error deleting jobs', error: error.message });
-//     }
-// });
-
-// DELETE (soft delete) single listing (?scope=single) or all matching company + title (?scope=series)
-// router.delete('/:id', async (req, res) => {
-//     try {
-//         const { id } = req.params;
-//         const { scope = 'series', company, title } = req.query;
-
-//         if (scope === 'single') {
-//             const deletedJob = await Job.findByIdAndUpdate(
-//                 id,
-//                 { deleted: true },
-//                 { new: true }
-//             );
-
-//             if (!deletedJob) {
-//                 return res.status(404).json({ message: 'Job not found' });
-//             }
-
-//             return res.json({
-//                 message: 'Job deleted successfully',
-//                 modifiedCount: 1,
-//             });
-//         }
-
-//         if (!company || !title) {
-//             return res.status(400).json({ message: 'Company and title parameters are required for series delete' });
-//         }
-
-//         const result = await Job.updateMany(
-//             {
-//                 company: decodeURIComponent(company),
-//                 title: decodeURIComponent(title),
-//             },
-//             { deleted: true }
-//         );
-
-//         res.json({
-//             message: 'Jobs deleted successfully',
-//             modifiedCount: result.modifiedCount,
-//         });
-//     } catch (error) {
-//         res.status(500).json({ message: 'Error deleting jobs', error: error.message });
-//     }
-// });
 
 // DELETE (soft delete) single listing (?scope=single) or all matching company + title (?scope=series)
 router.delete('/:id', async (req, res) => {
@@ -635,8 +514,8 @@ router.post('/:id/undo', async (req, res) => {
     try {
         const { id } = req.params;
         const restoredJob = await Job.findByIdAndUpdate(
-            id, 
-            { deleted: false }, 
+            id,
+            { deleted: false },
             { returnDocument: 'after' }
         );
 

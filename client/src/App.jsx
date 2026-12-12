@@ -31,9 +31,27 @@ function Row({
                     className="bg-gray-200 px-3 py-1.5 rounded text-[11px] font-bold text-gray-700 flex justify-between items-center cursor-pointer hover:bg-gray-300 transition-colors duration-200"
                     title={row.groupKey}
                 >
-                    <span className="truncate pr-2">
+                    <span className="truncate pr-2 flex items-center gap-1.5">
                         <span>{row.isCollapsed ? '▶' : '▼'}</span>
-                        {' '}🏢 {row.groupKey}
+                        <span>
+                            {row.isTitleCompanyHeader ? '💼' : '🏢'} {row.groupKey}
+                        </span>
+                        {row.hasAppliedRole && (
+                            <span
+                                className="text-[9px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded shrink-0"
+                                title="You have applied to this role and company before"
+                            >
+                                AB-Role ⚠️
+                            </span>
+                        )}
+                        {row.hasAppliedCompany && (
+                            <span
+                                className="text-[9px] font-medium bg-orange-50 text-orange-700 border border-orange-200 px-1.5 py-0.5 rounded shrink-0"
+                                title="You have applied to this company before"
+                            >
+                                AB-Co ⚠️
+                            </span>
+                        )}
                     </span>
                     <span className="bg-white text-gray-600 rounded-full px-2 py-0.5 text-[10px] shadow-sm shrink-0">
                         {row.count} {row.count === 1 ? 'job' : 'jobs'}
@@ -51,9 +69,17 @@ function Row({
                     className="bg-gray-200 px-3 py-1.5 rounded text-[11px] font-bold text-gray-800 flex justify-between items-center cursor-pointer hover:bg-gray-300 transition-colors duration-200"
                     title={row.label}
                 >
-                    <span className="truncate pr-2">
+                    <span className="truncate pr-2 flex items-center gap-1.5">
                         <span>{row.isCollapsed ? '▶' : '▼'}</span>
-                        {' '}🏢 {row.label}
+                        <span>🏢 {row.label}</span>
+                        {row.hasAppliedCompany && (
+                            <span
+                                className="text-[9px] font-medium bg-orange-50 text-orange-700 border border-orange-200 px-1.5 py-0.5 rounded shrink-0"
+                                title="You have applied to this company before"
+                            >
+                                AB-Co ⚠️
+                            </span>
+                        )}
                     </span>
                     <span className="bg-white text-gray-700 rounded-full px-2 py-0.5 text-[10px] shadow-sm shrink-0">
                         {row.count} {row.count === 1 ? 'job' : 'jobs'}
@@ -75,9 +101,17 @@ function Row({
                     }`}
                     title={row.label}
                 >
-                    <span className="truncate pr-2">
+                    <span className="truncate pr-2 flex items-center gap-1.5">
                         <span>{row.isCollapsed ? '▶' : '▼'}</span>
-                        {' '}💼 {row.label}
+                        <span>💼 {row.label}</span>
+                        {row.hasAppliedRole && (
+                            <span
+                                className="text-[9px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded shrink-0"
+                                title="You have applied to this role and company before"
+                            >
+                                AB-Role ⚠️
+                            </span>
+                        )}
                     </span>
                     <span className="bg-white text-slate-600 rounded-full px-2 py-0.5 text-[10px] border border-slate-200 shrink-0">
                         {row.count}
@@ -238,6 +272,22 @@ function App() {
         return counts;
     }, [jobs]);
 
+    const { appliedCompaniesSet, appliedRolesSet } = useMemo(() => {
+        const companies = new Set();
+        const roles = new Set();
+
+        jobs.forEach((job) => {
+            if (job.status === 'Applied') {
+                const normTitle = (job.title || '').trim().toLowerCase();
+                const normCompany = (job.company || '').trim().toLowerCase();
+                if (normCompany) companies.add(normCompany);
+                if (normTitle && normCompany) roles.add(`${normTitle}|||${normCompany}`);
+            }
+        });
+
+        return { appliedCompaniesSet: companies, appliedRolesSet: roles };
+    }, [jobs]);
+
     const [keywordMatchMode, setKeywordMatchMode] = useState(
         localStorage.getItem('keywordMatchMode') || 'any'
     );
@@ -369,20 +419,6 @@ function App() {
         { value: 'not_applied', label: 'Not Applied' },
     ];
 
-    const appliedJobKeys = useMemo(() => {
-        const keys = new Set();
-        jobs.forEach((job) => {
-            if (job.status === 'Applied') {
-                const normCompany = (job.company || '').trim().toLowerCase();
-                const normTitle = (job.title || '').trim().toLowerCase();
-                if (normCompany || normTitle) {
-                    keys.add(`${normCompany}|||${normTitle}`);
-                }
-            }
-        });
-        return keys;
-    }, [jobs]);
-
     const handleReset = () => {
         setSearchTerm('');
         localStorage.removeItem('searchTerm');
@@ -467,11 +503,13 @@ function App() {
                     return !containsKeyword;
                 });
 
-                // const matchesExcludeAppliedBefore = !excludeAppliedBefore || !job.appliedBefore;
-                const normCompany = (job.company || '').trim().toLowerCase();
                 const normTitle = (job.title || '').trim().toLowerCase();
+                const normCompany = (job.company || '').trim().toLowerCase();
                 const isSameAsAppliedJob =
-                    job.status !== 'Applied' && appliedJobKeys.has(`${normCompany}|||${normTitle}`);
+                    job.status !== 'Applied' &&
+                    (Boolean(job.appliedRoleBefore ?? job.appliedBefore) ||
+                        (Boolean(normTitle && normCompany) &&
+                            appliedRolesSet.has(`${normTitle}|||${normCompany}`)));
 
                 const matchesExcludeAppliedBefore = !excludeAppliedBefore || !isSameAsAppliedJob;
 
@@ -529,7 +567,7 @@ function App() {
             });
     }, [
         jobs,
-        appliedJobKeys,
+        appliedRolesSet,
         searchTerm,
         locationFilter,
         usEligibleFilter,
@@ -735,10 +773,6 @@ function App() {
         collapsedCompanies,
     ]);
 
-    
-
-
-
     const rows = useMemo(() => {
         if (groupByCompanyThenTitle) {
             const byCompany = Object.groupBy(
@@ -750,6 +784,11 @@ function App() {
             for (const [companyName, companyJobs] of Object.entries(byCompany)) {
                 const companyKey = `company:${companyName}`;
                 const isCompanyCollapsedNow = !!collapsedCompanies[companyKey];
+                const normCompany = companyName.trim().toLowerCase();
+                const hasAppliedCompany =
+                    Boolean(normCompany) &&
+                    appliedCompaniesSet.has(normCompany) &&
+                    companyJobs.some((j) => j.status !== 'Applied');
 
                 out.push({
                     type: 'company-header',
@@ -757,6 +796,7 @@ function App() {
                     label: companyName,
                     count: companyJobs.length,
                     isCollapsed: isCompanyCollapsedNow,
+                    hasAppliedCompany,
                 });
 
                 if (!isCompanyCollapsedNow) {
@@ -768,6 +808,11 @@ function App() {
                     for (const [jobTitle, titleJobs] of Object.entries(byTitle)) {
                         const titleKey = `title:${companyName}|||${jobTitle}`;
                         const isTitleCollapsedNow = collapsedCompanies[titleKey] ?? true;
+                        const normTitle = jobTitle.trim().toLowerCase();
+                        const hasAppliedRole =
+                            Boolean(normTitle && normCompany) &&
+                            appliedRolesSet.has(`${normTitle}|||${normCompany}`) &&
+                            titleJobs.some((j) => j.status !== 'Applied');
 
                         out.push({
                             type: 'title-header',
@@ -775,6 +820,7 @@ function App() {
                             label: jobTitle,
                             count: titleJobs.length,
                             isCollapsed: isTitleCollapsedNow,
+                            hasAppliedRole,
                         });
 
                         if (!isTitleCollapsedNow) {
@@ -795,7 +841,30 @@ function App() {
         const out = [];
         for (const [groupKey, groupJobs] of Object.entries(groupedJobs)) {
             const isCollapsed = collapsedCompanies[groupKey] || false;
-            out.push({ type: 'header', groupKey, count: groupJobs.length, isCollapsed });
+            const sampleJob = groupJobs[0];
+            const normCompany = (sampleJob?.company || '').trim().toLowerCase();
+            const normTitle = (sampleJob?.title || '').trim().toLowerCase();
+
+            const hasAppliedCompany =
+                Boolean(normCompany) &&
+                appliedCompaniesSet.has(normCompany) &&
+                groupJobs.some((j) => j.status !== 'Applied');
+
+            const hasAppliedRole =
+                groupByCompanyAndTitle &&
+                Boolean(normTitle && normCompany) &&
+                appliedRolesSet.has(`${normTitle}|||${normCompany}`) &&
+                groupJobs.some((j) => j.status !== 'Applied');
+
+            out.push({
+                type: 'header',
+                groupKey,
+                count: groupJobs.length,
+                isCollapsed,
+                isTitleCompanyHeader: groupByCompanyAndTitle,
+                hasAppliedCompany,
+                hasAppliedRole,
+            });
             if (!isCollapsed) {
                 groupJobs.forEach((job) => out.push({ type: 'job', job, nestLevel: 1 }));
             }
@@ -809,6 +878,8 @@ function App() {
         groupedJobs,
         filteredAndSortedJobs,
         collapsedCompanies,
+        appliedCompaniesSet,
+        appliedRolesSet,
     ]);
 
     const fetchJobs = async () => {
@@ -1184,10 +1255,6 @@ function App() {
         localStorage.setItem('statusFilter', statusFilter);
     }, [statusFilter]);
 
-    // useEffect(() => {
-    //     fetchJobs();
-    // }, []);
-
     useEffect(() => {
         let active = true;
 
@@ -1215,7 +1282,6 @@ function App() {
             active = false;
         };
     }, []);
-
 
     if (loading) return <div className="p-8">🔄 Loading job listings...</div>;
     if (error) return <div className="p-8 text-red-800">❌ {error}</div>;
@@ -1314,12 +1380,12 @@ function App() {
                         {/* Grouping Toggle Options */}
                         <div className="flex flex-col gap-1.5 mt-2">
                             <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                            <input
-                                type="checkbox"
-                                checked={excludeAppliedBefore}
-                                onChange={(e) => setExcludeAppliedBefore(e.target.checked)}
-                            />
-                            <span>Exclude applied-before JDs</span>
+                                <input
+                                    type="checkbox"
+                                    checked={excludeAppliedBefore}
+                                    onChange={(e) => setExcludeAppliedBefore(e.target.checked)}
+                                />
+                                <span>Exclude applied-before JDs</span>
                             </label>
 
                             <br />
@@ -1351,8 +1417,6 @@ function App() {
                                 />
                                 <span>Group by Company → Job Title</span>
                             </label>
-
-                            
                         </div>
 
                         <div className="justify-start flex gap-2 mt-2">
