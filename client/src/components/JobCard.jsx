@@ -1,4 +1,5 @@
 import React from 'react';
+import {normalizeUsEligible} from '../utils/jobNormalization';
 
 const JobCard = React.memo(({
     job,
@@ -13,6 +14,10 @@ const JobCard = React.memo(({
 }) => {
     const hasAppliedRole = Boolean(job.appliedRoleBefore ?? job.appliedBefore);
     const hasAppliedCompany = Boolean(job.appliedCompanyBefore);
+
+    const usEligibleStatus = normalizeUsEligible(job.us_eligible);
+    const usEligibleLabel =
+        usEligibleStatus === 'yes' ? 'Yes' : usEligibleStatus === 'no' ? 'No' : 'N/A';
 
     return (
         <div
@@ -169,10 +174,10 @@ const JobCard = React.memo(({
 
                 <div className="flex justify-between gap-2">
                     <span>
-                        <strong>US Eligible:</strong> {job.us_eligible ? 'Yes' : 'No'}
+                        <strong>US Eligible:</strong> {usEligibleLabel}
                     </span>
                     <span>
-                        <strong>Comp:</strong> {job.comp || 'N/A'}
+                        <strong>Comp:</strong><br /> {job.comp || 'N/A'}
                     </span>
                 </div>
 

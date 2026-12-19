@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { List, useDynamicRowHeight } from 'react-window';
 import axios from 'axios';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { List, useDynamicRowHeight } from 'react-window';
 import ConfirmModal from './components/ConfirmModal';
-import TagInput from './components/TagInput';
 import JobCard from './components/JobCard';
+import TagInput from './components/TagInput';
+import {normalizeUsEligible} from './utils/jobNormalization';
 
 function Row({
     index,
@@ -181,6 +182,7 @@ function App() {
     const listRef = useRef(null);
 
     const [jobs, setJobs] = useState([]);
+    const [jobsStatsData, setJobsStatsData] = useState([]);
     const [selectedJob, setSelectedJob] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
@@ -277,6 +279,8 @@ function App() {
             console.error('Error toggling bookmark status:', error);
         }
     };
+
+    
 
     const [actionPopup, setActionPopup] = useState(null);
     const [popupTimer, setPopupTimer] = useState(null);
@@ -526,6 +530,7 @@ function App() {
     const filteredAndSortedJobs = React.useMemo(() => {
         return [...jobs]
             .filter((job) => {
+
                 const matchesSearch =
                     (job.title && job.title.toLowerCase().includes(searchTerm.toLowerCase())) ||
                     (job.company && job.company.toLowerCase().includes(searchTerm.toLowerCase())) ||
@@ -540,10 +545,16 @@ function App() {
                     return !(job.location || '').toLowerCase().includes(lowerLocTag);
                 });
 
+                // const matchesUsEligible =
+                //     usEligibleFilter === 'all' ||
+                //     (usEligibleFilter === 'yes' && job.us_eligible) ||
+                //     (usEligibleFilter === 'no' && !job.us_eligible);
+
+                const usEligibleStatus = normalizeUsEligible(job.us_eligible);
                 const matchesUsEligible =
                     usEligibleFilter === 'all' ||
-                    (usEligibleFilter === 'yes' && job.us_eligible) ||
-                    (usEligibleFilter === 'no' && !job.us_eligible);
+                    (usEligibleFilter === 'yes' && usEligibleStatus === 'yes') ||
+                    (usEligibleFilter === 'no' && usEligibleStatus === 'no');
 
                 const matchPlatformFilter =
                     platformFilter.length === 0 || platformFilter.includes(job.platform);
@@ -1354,11 +1365,43 @@ function App() {
         localStorage.setItem('statusFilter', statusFilter);
     }, [statusFilter]);
 
-    useEffect(() => {
+    useEffect( () => {
+        let active = true;
+
+        const loadJobStats = async () => {
+
+            try{
+                const response = await axios.get('http://localhost:5000/api/stats');
+                if (!active) return;
+
+                setJobsStatsData(response.data);
+                setError(null);
+
+            } catch(err){
+                if (!active) return;
+
+                console.error('Error fetching data:', err);
+                setError('Failed to fetch data.');
+            } finally {
+                if (active) setLoading(false);
+            }
+        };
+
+        loadJobStats();
+
+        return () => {
+            active= false;
+        };
+
+    }, []);
+    
+
+    useEffect( () => {
         let active = true;
 
         const loadJobs = async () => {
             setLoading(true);
+
             try {
                 const response = await axios.get('http://localhost:5000/api/jobs');
                 if (!active) return;
@@ -1395,18 +1438,21 @@ function App() {
     };
 
     return (
+        // begin main app container
         <div className="fixed inset-0 flex font-sans overflow-hidden overflow-x-hidden m-0 p-0">
             {/* Left Sidebar */}
             <div className="w-[350px] shrink-0 border-r border-gray-200 bg-gray-400 overflow-y-auto max-h-screen relative flex flex-col">
-                <div className="flex flex-col gap-2 top-0 p-4 sticky bg-white z-10 shadow-md border-b border-gray-200">
+
+                <div className="flex flex-col gap-1 top-0 p-4 sticky bg-white z-10 shadow-md border-b border-gray-200">
+
                     {/* Tools bar */}
-                    <div className="flex justify-between items-center w-full box-border px-2 py-1 bg-gray-600 border border-gray-300 shadow-md">
+                    <div className="flex justify-between items-center w-full m-0 box-border px-2 py-1 bg-gray-500 border border-gray-300 shadow-md">
                         <button
                             onClick={(e) => {
                                 e.stopPropagation();
                                 handleRunEmailScan();
                             }}
-                            className="border rounded cursor-pointer border-gray-300 text-[10px] px-1 py-[0.25px] bg-gray-400 text-black ml-2 mr-2 hover:bg-gray-700"
+                            className="border rounded cursor-pointer border-gray-300 text-[10px] px-2 py-0.5 bg-white text-gray-800 hover:bg-gray-100"
                         >
                             Scan Emails
                         </button>
@@ -1416,7 +1462,7 @@ function App() {
                                 e.stopPropagation();
                                 handleRunEmailAppliedScan();
                             }}
-                            className="border rounded cursor-pointer border-gray-300 text-[10px] px-1 py-[0.25px] p-1 bg-gray-400 text-black ml-2 mr-2 hover:bg-gray-700"
+                            className="border rounded cursor-pointer border-gray-300 text-[10px] px-2 py-0.5 bg-white text-gray-800 hover:bg-gray-100"
                         >
                             Scan Applied
                         </button>
@@ -1426,14 +1472,14 @@ function App() {
                                 e.stopPropagation();
                                 handleRunJobListingScan();
                             }}
-                            className="border rounded cursor-pointer border-gray-300 text-[10px] px-1 py-[0.25px] p-1 bg-gray-400 text-black ml-2 mr-2 hover:bg-gray-700"
+                            className="border rounded cursor-pointer border-gray-300 text-[10px] px-2 py-0.5 bg-white text-gray-800 hover:bg-gray-100"
                         >
                             Scan Job Listings
                         </button>
                     </div>
 
                     {/* New bar underneath scan tools: Refresh, Bottom, Top */}
-                    <div className="flex justify-between items-center w-full box-border mb-2 px-2 py-1 bg-gray-500 border border-gray-300 rounded shadow-sm">
+                    <div className="flex justify-between items-center w-full box-border m-0 px-2 py-1 bg-gray-500 border border-gray-300 rounded shadow-sm">
                         <button
                             type="button"
                             onClick={(e) => {
@@ -1449,6 +1495,17 @@ function App() {
                             type="button"
                             onClick={(e) => {
                                 e.stopPropagation();
+                                handleScrollToTop();
+                            }}
+                            className="border rounded cursor-pointer border-gray-300 text-[10px] px-2 py-0.5 bg-white text-gray-800 hover:bg-gray-100"
+                        >
+                            Top
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
                                 handleScrollToBottom();
                             }}
                             className="border rounded cursor-pointer border-gray-300 text-[10px] px-2 py-0.5 bg-white text-gray-800 hover:bg-gray-100"
@@ -1456,16 +1513,7 @@ function App() {
                             Bottom
                         </button>
 
-                        <button
-                            type="button"
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                handleScrollToTop();
-                            }}
-                            className="border rounded cursor-pointer border-gray-300 text-[10px] px-2 py-0.5 bg-white text-gray-800 hover:bg-gray-100"
-                        >
-                            Top
-                        </button>
+                        
                     </div>
 
                     <h2
@@ -2036,107 +2084,161 @@ function App() {
                 </div>
             </div>
 
-            {/* Main Content Area */}
-            <div className="flex-1 flex flex-col p-8 overflow-y-auto h-full min-w-0 box-border">
-                {selectedJob ? (
-                    <div className="flex flex-col h-full">
-                        <div style={{ marginBottom: '6px' }}>
-                            <h1
-                                style={{ fontSize: '28px', lineHeight: '1.5' }}
-                                className="font-bold break-words mb-4"
-                            >
-                                {selectedJob.title || 'Untitled Role'}
-                            </h1>
+            {/* Right Content Area, right side*/}
+            {/* <div className="flex-1 flex flex-col p-8 overflow-y-auto h-full min-w-0 box-border"> */}
+            {/* <div> */}
+            <div className="flex-1 flex flex-col p-6 overflow-y-auto h-full min-w-0 box-border bg-gray-1000">
+                {/* 
+                    general stats, 
 
-                            <button
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleDeleteJob(selectedJob._id);
-                                }}
-                                className="mb-3 cursor-pointer bg-red-50 text-red-700 border border-red-200 rounded px-3 py-1.5 text-sm hover:bg-red-100 mb-2"
-                            >
-                                Delete Job 🗑️
-                            </button>
+                    applied this week, 
+                    applied last week, 
 
-                            <hr className="border-[0.5px] border-gray-200 my-6" />
+                    number of jobs this month, 
+                    applied this month, 
+                    responses this month, 
+                    declined this month, 
+                    deleted this month,
 
-                            <p className="text-[1.2rem]">
-                                <strong>Company:</strong> {selectedJob.company || 'N/A'}
-                            </p>
+                    response recieved,
+                */}
+                <div className="box-border p-8 min-w-0 bg-gray-800 border border-gray-200">
+                    <h1>Statistics 1</h1>
 
-                            <p>
-                                <strong>Platform:</strong> {selectedJob.platform || 'N/A'}
-                            </p>
 
-                            <p>
-                                <strong>Location:</strong> {selectedJob.location || 'N/A'}
-                            </p>
+                </div>
 
-                            <p>
-                                <strong>Compensation:</strong> {selectedJob.comp || 'Not specified'}
-                            </p>
+                
+                <div className="box-border p-8 min-w-0 bg-gray-800 border border-gray-200 my-4">
+                    <h1>Logs</h1>
+
+                </div>
+
+                
+                <div className="shrink-0 box-border p-8 min-w-0 bg-gray-800 border border-gray-200">
+                    <h1>JD Data</h1>
+
+                    { selectedJob && (
+                        <div  className='text-left'>
+                            <ul>
+                                {Object.entries(selectedJob).map(([key, value]) => (
+                                    
+                                    <li key={key} className="mb-1 break-all">
+                                        <strong>{key}:</strong><br />
+
+                                        "{typeof value === 'object' && value !== null
+                                            ? JSON.stringify(value)
+                                            : (value ?? 'N/A')}"
+                                    </li>
+                                ))}
+                            </ul>
+
+                            
                         </div>
+                    )}
 
-                        <div className="flex flex-col gap-2.5 mt-4 mb-6 items-center">
-                            {selectedJob.gmail_link && (
-                                <div>
-                                    <a
-                                        href={selectedJob.gmail_link}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        style={{ backgroundColor: '#ea4335', color: '#fff' }}
-                                        className="inline-block box-border text-center py-1.5 px-3 rounded no-underline font-bold text-[13px] w-40 mb-2"
-                                    >
-                                        Open in Gmail ✉️
-                                    </a>
-                                </div>
-                            )}
+                </div>
 
-                            {selectedJob.url && (
-                                <div>
-                                    <a
-                                        href={
-                                            (selectedJob.platform?.toLowerCase() || '').includes(
-                                                'ziprecruiter'
-                                            )
-                                                ? selectedJob.url.split('?')[0]
-                                                : selectedJob.url
-                                        }
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        style={{ backgroundColor: '#0066cc', color: '#fff' }}
-                                        className="inline-block box-border text-center py-1.5 px-3 rounded no-underline font-bold text-[13px] w-40 mb-2"
-                                    >
-                                        Open in new tab ↗
-                                    </a>
 
-                                    {(selectedJob.platform?.toLowerCase() || '').includes(
-                                        'ziprecruiter'
-                                    ) && (
-                                        <div className="text-[12px] mt-1 w-100">
-                                            <span>{selectedJob.url || ''}</span>
-                                            <br />
-                                            <br />
-                                            <span>{selectedJob.url.split('?')[1] || ''}</span>
-                                        </div>
-                                    )}
-                                </div>
-                            )}
-                        </div>
+                {/* {selectedJob ? (
+                    // <div className="flex flex-col h-full">
+                    //     <div style={{ marginBottom: '6px' }}>
+                    //         <h1
+                    //             style={{ fontSize: '28px', lineHeight: '1.5' }}
+                    //             className="font-bold break-words mb-4"
+                    //         >
+                    //             {selectedJob.title || 'Untitled Role'}
+                    //         </h1>
 
-                        <div className="border border-gray-200 rounded-lg overflow-hidden shadow-sm">
-                            {!['linkedin', 'monster', 'ziprecruiter'].some((p) =>
-                                (selectedJob.platform?.toLowerCase() || '').includes(p)
-                            ) ? (
-                                <iframe src={`${selectedJob.url}`} className="w-full h-screen block" />
-                            ) : null}
-                        </div>
-                    </div>
+                    //         <button
+                    //             onClick={(e) => {
+                    //                 e.stopPropagation();
+                    //                 handleDeleteJob(selectedJob._id);
+                    //             }}
+                    //             className="mb-3 cursor-pointer bg-red-50 text-red-700 border border-red-200 rounded px-3 py-1.5 text-sm hover:bg-red-100 mb-2"
+                    //         >
+                    //             Delete Job 🗑️
+                    //         </button>
+
+                    //         <hr className="border-[0.5px] border-gray-200 my-6" />
+
+                    //         <p className="text-[1.2rem]">
+                    //             <strong>Company:</strong> {selectedJob.company || 'N/A'}
+                    //         </p>
+
+                    //         <p>
+                    //             <strong>Platform:</strong> {selectedJob.platform || 'N/A'}
+                    //         </p>
+
+                    //         <p>
+                    //             <strong>Location:</strong> {selectedJob.location || 'N/A'}
+                    //         </p>
+
+                    //         <p>
+                    //             <strong>Compensation:</strong> {selectedJob.comp || 'Not specified'}
+                    //         </p>
+                    //     </div>
+
+                    //     <div className="flex flex-col gap-2.5 mt-4 mb-6 items-center">
+                    //         {selectedJob.gmail_link && (
+                    //             <div>
+                    //                 <a
+                    //                     href={selectedJob.gmail_link}
+                    //                     target="_blank"
+                    //                     rel="noopener noreferrer"
+                    //                     style={{ backgroundColor: '#ea4335', color: '#fff' }}
+                    //                     className="inline-block box-border text-center py-1.5 px-3 rounded no-underline font-bold text-[13px] w-40 mb-2"
+                    //                 >
+                    //                     Open in Gmail ✉️
+                    //                 </a>
+                    //             </div>
+                    //         )}
+
+                    //         {selectedJob.url && (
+                    //             <div>
+                    //                 <a
+                    //                     href={
+                    //                         (selectedJob.platform?.toLowerCase() || '').includes(
+                    //                             'ziprecruiter'
+                    //                         )
+                    //                             ? selectedJob.url.split('?')[0]
+                    //                             : selectedJob.url
+                    //                     }
+                    //                     target="_blank"
+                    //                     rel="noopener noreferrer"
+                    //                     style={{ backgroundColor: '#0066cc', color: '#fff' }}
+                    //                     className="inline-block box-border text-center py-1.5 px-3 rounded no-underline font-bold text-[13px] w-40 mb-2"
+                    //                 >
+                    //                     Open in new tab ↗
+                    //                 </a>
+
+                    //                 {(selectedJob.platform?.toLowerCase() || '').includes(
+                    //                     'ziprecruiter'
+                    //                 ) && (
+                    //                     <div className="text-[12px] mt-1 w-100">
+                    //                         <span>{selectedJob.url || ''}</span>
+                    //                         <br />
+                    //                         <br />
+                    //                         <span>{selectedJob.url.split('?')[1] || ''}</span>
+                    //                     </div>
+                    //                 )}
+                    //             </div>
+                    //         )}
+                    //     </div>
+
+                    //     <div className="border border-gray-200 rounded-lg overflow-hidden shadow-sm">
+                    //         {!['linkedin', 'monster', 'ziprecruiter'].some((p) =>
+                    //             (selectedJob.platform?.toLowerCase() || '').includes(p)
+                    //         ) ? (
+                    //             <iframe src={`${selectedJob.url}`} className="w-full h-screen block" />
+                    //         ) : null}
+                    //     </div>
+                    // </div>
                 ) : (
-                    <p className="text-gray-400">
-                        Select a job from the list on the left to view details.
-                    </p>
-                )}
+                    // <p className="text-gray-400">
+                    //     Select a job from the list on the left to view details.
+                    // </p>
+                )} */}
             </div>
 
             {/* Confirmation Modal */}

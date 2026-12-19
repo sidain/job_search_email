@@ -36,6 +36,8 @@ function resolveLogFilePath(logPath) {
     return null;
 }
 
+
+
 // GET all active jobs
 router.get('/', async (req, res) => {
     try {
@@ -111,6 +113,61 @@ router.get('/', async (req, res) => {
         console.error('Error fetching jobs:', error);
         res.status(500).json({ message: 'Error fetching jobs', error });
     }
+});
+
+// GET job stats
+router.get('/stats', async (req, res) => {
+    // const jobs = await Job.find({
+    //     deleted: { $ne: true },
+    //     last_updated: {
+    //         $gte: oneMonthAgo,
+    //         $lte: currentDate,
+    //     },
+    // }).sort({ last_updated: -1 });
+
+    try{
+        const currentDate = new Date();
+        const oneMonthAgo = new Date();
+        oneMonthAgo.setMonth(currentDate.getMonth() - 1);
+
+        const [stats] = await Job.aggregate([
+        {
+            $facet: {
+                byStatus: [
+                    { $group: { _id: '$status', count: { $sum: 1 } } }
+                ],
+                statusList: [
+                    { $group: { _id: '$status' } },
+                    { $sort: { _id: 1 } }
+                ],
+                deletedCount: [
+                    { $match: { deleted: true } },
+                    { $count: 'total' }
+                ],
+                recentUpdates: [
+                    { $match: { last_updated: { $gte: oneMonthAgo, $lte: currentDate } } },
+                    { $count: 'total' }
+                ]
+            }
+        } ] );
+
+
+        return res.json({
+            // message: 'Scanner started',
+            // pid: pythonProcess.pid,
+            // logFile: logFilename,
+            stats: stats,
+            onemonth: oneMonthAgo,
+        });
+
+
+    }catch(error){
+        console.error('Error fetching job stats:', error);
+        res.status(500).json({ message: 'Error fetching job stats', error: error.message });
+    }
+
+
+
 });
 
 
