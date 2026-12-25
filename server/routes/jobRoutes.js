@@ -115,6 +115,32 @@ router.get('/', async (req, res) => {
     }
 });
 
+// GET most recent  logs
+router.get('/logs', async (req, res) => {
+    try {
+        const rootDir = path.join(__dirname, '../../');
+        const logsDir = path.join(rootDir, 'logs');
+        const logs = fs.readdirSync(logsDir);
+
+        // need to grab the log that has summary in its filename, grab its contents and return it as well
+        const logSummary = logs.find(log => log.includes('summary'));
+        const logSummaryPath = path.join(logsDir, logSummary);
+        const logSummaryContents = fs.readFileSync(logSummaryPath, 'utf8');
+
+        res.json({
+            logListings: logs,
+            logSummary: logSummaryContents || null,
+        });
+    } catch (error) {
+        console.error('Error fetching logs:', error);
+        res.status(500).json({ message: 'Error fetching logs', error });
+    }
+});
+
+
+
+
+
 // GET job stats
 router.get('/stats', async (req, res) => {
     // const jobs = await Job.find({
@@ -147,7 +173,31 @@ router.get('/stats', async (req, res) => {
                 recentUpdates: [
                     { $match: { last_updated: { $gte: oneMonthAgo, $lte: currentDate } } },
                     { $count: 'total' }
-                ]
+                ],
+                // count of  recently applied jobs (last 30 days)
+                recentApplied: [
+                    { $match: { status: 'Applied', last_updated: { $gte: oneMonthAgo, $lte: currentDate } } },
+                    { $count: 'total' }
+                ],
+                // count of recently declined jobs (last 30 days)
+                recentDeclined: [
+                    { $match: { status: 'Declined', last_updated: { $gte: oneMonthAgo, $lte: currentDate } } },
+                    { $count: 'total' }
+                ],
+                // count of recently saved jobs (last 30 days)
+                recentSaved: [
+                    { $match: { isSaved: true, last_updated: { $gte: oneMonthAgo, $lte: currentDate } } },
+                    { $count: 'total' }
+                ],
+                //count of each unique platform
+                byPlatform: [
+                    { $group: { _id: '$platform', count: { $sum: 1 } } }
+                ],
+                //just a count of all companies unique companues
+                uniqueCompanies: [
+                    { $group: { _id: '$company' } },
+                    { $count: 'total' }
+                ],  
             }
         } ] );
 

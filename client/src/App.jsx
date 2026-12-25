@@ -6,6 +6,7 @@ import JobCard from './components/JobCard';
 import TagInput from './components/TagInput';
 import {normalizeUsEligible} from './utils/jobNormalization';
 
+
 function Row({
     index,
     style,
@@ -188,6 +189,7 @@ function App() {
     const [error, setError] = useState(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [selectedJobId, setSelectedJobId] = useState(null);
+    const [ jobLogsSummary, setJobLogsSummary] = useState(null);
 
     const [sortBy, setSortBy] = useState(localStorage.getItem('sortBy') || 'date-asc');
     const [searchTerm, setSearchTerm] = useState(localStorage.getItem('searchTerm') || '');
@@ -1365,65 +1367,160 @@ function App() {
         localStorage.setItem('statusFilter', statusFilter);
     }, [statusFilter]);
 
-    useEffect( () => {
+
+    // HERE
+    const [statsError, setStatsError] = useState(null);
+    const [logsError, setLogsError] = useState(null);
+
+    useEffect(() => {
+        let active = true;
+        axios.get('http://localhost:5000/api/jobs/logs')
+            .then((res) => {
+                if (!active) return;
+                setJobLogsSummary(res.data);
+                setLogsError(null);
+            })
+            .catch((err) => {
+                if (!active) return;
+                console.error('Error fetching logs:', err);
+                setLogsError('Failed to load logs.');
+            });
+        return () => { active = false; };
+    }, []);
+
+    useEffect(() => {
+        let active = true;
+        axios.get('http://localhost:5000/api/jobs/stats')
+            .then((res) => {
+                if (!active) return;
+                setJobsStatsData(res.data);
+                setStatsError(null);
+            })
+            .catch((err) => {
+                if (!active) return;
+                console.error('Error fetching stats:', err);
+                setStatsError('Failed to load stats.');
+            });
+        return () => { active = false; };
+    }, []);
+
+    useEffect(() => {
         let active = true;
 
-        const loadJobStats = async () => {
-
-            try{
-                const response = await axios.get('http://localhost:5000/api/stats');
+        axios.get('http://localhost:5000/api/jobs')
+            .then((res) => {
                 if (!active) return;
-
-                setJobsStatsData(response.data);
+                setJobs(res.data);
+                setSelectedJob((prev) => prev || res.data[0] || null);
                 setError(null);
-
-            } catch(err){
+            })
+            .catch((err) => {
                 if (!active) return;
-
-                console.error('Error fetching data:', err);
-                setError('Failed to fetch data.');
-            } finally {
+                console.error('Error fetching jobs:', err);
+                setError('Failed to fetch jobs.');
+            })
+            .finally(() => {
                 if (active) setLoading(false);
-            }
-        };
-
-        loadJobStats();
-
-        return () => {
-            active= false;
-        };
-
+            });
+        return () => { active = false; };
     }, []);
-    
 
-    useEffect( () => {
-        let active = true;
+    // //USEEFFECT FOR LOADING JOB LOGS AND SUMMARY
+    // useEffect( () => {
+    //     let active = true;
 
-        const loadJobs = async () => {
-            setLoading(true);
+    //     const loadJobLogsSummary = async () => {
 
-            try {
-                const response = await axios.get('http://localhost:5000/api/jobs');
-                if (!active) return;
+    //         try{
+    //             const response = await axios.get('http://localhost:5000/api/jobs/logs');
+                
+    //             if (!active) return;
 
-                setJobs(response.data);
-                setSelectedJob((prev) => (prev ? prev : response.data[0] || null));
-                setError(null);
-            } catch (err) {
-                if (!active) return;
-                console.error('Error fetching data:', err);
-                setError('Failed to fetch data.');
-            } finally {
-                if (active) setLoading(false);
-            }
-        };
+    //             setJobLogsSummary(response.data);
 
-        loadJobs();
+    //             // setJobsStatsData(response.data);
+    //             setError(null);
 
-        return () => {
-            active = false;
-        };
-    }, []);
+    //         } catch(err){
+    //             if (!active) return;
+
+    //             console.error('Error fetching data:', err);
+    //             setError('Failed to fetch data.');
+    //         } finally {
+    //             if (active) setLoading(false);
+    //         }
+    //     };
+
+    //     loadJobLogsSummary();
+
+    //     return () => {
+    //         active= false;
+    //     };
+
+    // }, []);
+
+
+
+
+
+    // useEffect( () => {
+    //     let active = true;
+
+    //     const loadJobStats = async () => {
+
+    //         try{
+    //             const response = await axios.get('http://localhost:5000/api/jobs/stats');
+    //             if (!active) return;
+
+    //             setJobsStatsData(response.data);
+    //             setError(null);
+
+    //         } catch(err){
+    //             if (!active) return;
+
+    //             console.error('Error fetching data:', err);
+    //             setError('Failed to fetch data.');
+    //         } finally {
+    //             if (active) setLoading(false);
+    //         }
+    //     };
+
+    //     loadJobStats();
+
+    //     return () => {
+    //         active= false;
+    //     };
+
+    // }, []);
+
+    // useEffect( () => {
+    //     let active = true;
+
+    //     const loadJobs = async () => {
+    //         setLoading(true);
+
+    //         try {
+    //             const response = await axios.get('http://localhost:5000/api/jobs');
+    //             if (!active) return;
+
+    //             setJobs(response.data);
+    //             setSelectedJob((prev) => (prev ? prev : response.data[0] || null));
+    //             setError(null);
+    //         } catch (err) {
+    //             if (!active) return;
+    //             console.error('Error fetching data:', err);
+    //             setError('Failed to fetch data.');
+    //         } finally {
+    //             if (active) setLoading(false);
+    //         }
+    //     };
+
+    //     loadJobs();
+
+    //     return () => {
+    //         active = false;
+    //     };
+    // }, []);
 
     if (loading) return <div className="p-8">🔄 Loading job listings...</div>;
     if (error) return <div className="p-8 text-red-800">❌ {error}</div>;
@@ -2102,15 +2199,38 @@ function App() {
 
                     response recieved,
                 */}
-                <div className="box-border p-8 min-w-0 bg-gray-800 border border-gray-200">
-                    <h1>Statistics 1</h1>
 
-
-                </div>
 
                 
                 <div className="box-border p-8 min-w-0 bg-gray-800 border border-gray-200 my-4">
                     <h1>Logs</h1>
+                    {logsError && <p className="text-red-400 text-xs mt-1">{logsError}</p>}
+
+                    
+                    {jobLogsSummary && (
+                        <div className='text-left'>
+                            <ul>
+                                <li><strong>Files</strong></li>
+                                {Object.entries(jobLogsSummary.logListings).map(([key, value]) => (
+                                    
+                                    <li key={key} className="mb-1 break-all">
+                                            {value}
+                                    </li>
+                                ))}
+
+                                { jobLogsSummary.logSummary && (
+                                        <li key="logSummary" className="mb-1 break-all mt-4">
+                                            <strong>Log Summary:</strong><br />       
+                                                <pre>
+                                                    {jobLogsSummary.logSummary}
+                                                </pre>
+                                        </li>
+                                    )
+                                }
+                            </ul>
+                        </div>
+                    )}
+
 
                 </div>
 
@@ -2136,8 +2256,103 @@ function App() {
                             
                         </div>
                     )}
-
                 </div>
+
+                                <div className="box-border p-8 min-w-0 bg-gray-800 border border-gray-200">
+                    <h1>Statistics 1</h1>
+                    {statsError && <p className="text-red-400 text-xs mt-1">{statsError}</p>}
+
+                    {jobsStatsData && (
+                        <div className="text-left">
+                            <ul className="space-y-1.5">
+                                {Object.entries(jobsStatsData).map(([key, value]) => (
+                                    <li key={key} className="break-words">
+                                        <strong>{key}:</strong>{' '}
+                                        {value === null || value === undefined ? (
+                                            <span className="text-gray-400">N/A</span>
+                                        ) : Array.isArray(value) ? (
+                                            <ul className="ml-4 mt-1 list-disc space-y-1">
+                                                {value.map((item, idx) => (
+                                                    <li key={idx} className="break-words">
+                                                        {item === null || item === undefined ? (
+                                                            <span className="text-gray-400">N/A</span>
+                                                        ) : typeof item === 'object' ? (
+                                                            <ul className="ml-4 mt-1 border-l border-gray-600 pl-3 space-y-1">
+                                                                {Object.entries(item).map(([subKey, subVal]) => (
+                                                                    <li key={subKey} className="break-words">
+                                                                        <strong className="text-gray-300">{subKey}:</strong>{' '}
+                                                                        {typeof subVal === 'object' && subVal !== null ? (
+                                                                            <span className="font-mono text-xs text-white">
+                                                                                {JSON.stringify(subVal)}
+                                                                            </span>
+                                                                        ) : (
+                                                                            <span className="font-mono text-xs text-white">
+                                                                                {String(subVal ?? 'N/A')}
+                                                                            </span>
+                                                                        )}
+                                                                    </li>
+                                                                ))}
+                                                            </ul>
+                                                        ) : (
+                                                            <span className="font-mono text-xs text-white">
+                                                                {String(item)}
+                                                            </span>
+                                                        )}
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        ) : typeof value === 'object' ? (
+                                            <ul className="ml-4 mt-1 border-l border-gray-600 pl-3 space-y-1">
+                                                {Object.entries(value).map(([subKey, subVal]) => (
+                                                    <li key={subKey} className="break-words">
+                                                        <strong className="text-gray-300">{subKey}:</strong>{' '}
+                                                        {Array.isArray(subVal) ? (
+                                                            <ul className="ml-4 mt-1 list-disc space-y-1">
+                                                                {subVal.map((item, idx) => (
+                                                                    <li key={idx} className="break-words">
+                                                                        {typeof item === 'object' && item !== null ? (
+                                                                            <span className="font-mono text-xs text-white">
+                                                                                {JSON.stringify(item)}
+                                                                            </span>
+                                                                        ) : (
+                                                                            <span className="font-mono text-xs text-white">
+                                                                                {String(item ?? 'N/A')}
+                                                                            </span>
+                                                                        )}
+                                                                    </li>
+                                                                ))}
+                                                            </ul>
+                                                        ) : typeof subVal === 'object' && subVal !== null ? (
+                                                            <ul className="ml-4 mt-1 border-l border-gray-600 pl-3 space-y-1">
+                                                                {Object.entries(subVal).map(([deepKey, deepVal]) => (
+                                                                    <li key={deepKey} className="break-words">
+                                                                        <strong className="text-gray-300">{deepKey}:</strong>{' '}
+                                                                        <span className="font-mono text-xs text-white">
+                                                                            {typeof deepVal === 'object' && deepVal !== null
+                                                                                ? JSON.stringify(deepVal)
+                                                                                : String(deepVal ?? 'N/A')}
+                                                                        </span>
+                                                                    </li>
+                                                                ))}
+                                                            </ul>
+                                                        ) : (
+                                                            <span className="font-mono text-xs text-white">
+                                                                {String(subVal ?? 'N/A')}
+                                                            </span>
+                                                        )}
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        ) : (
+                                            <span className="font-mono text-xs text-white">{String(value)}</span>
+                                        )}
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    )}
+                </div>
+
 
 
                 {/* {selectedJob ? (
